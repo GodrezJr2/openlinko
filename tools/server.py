@@ -404,7 +404,33 @@ def send_control(opcode, timeout=20):
                 try: _save_creds(c)
                 except Exception: pass
             break
+    # 0x44 on an old session (#26): a token days old keeps reading telemetry fine but the T-Box
+    # refuses every command with 0x44 until the account logs in again. So on a 0x44 from a token
+    # older than an hour: log in once (through the login guard) and resend that same frame. 0x44 is
+    # a full verdict where nothing was actuated, so the resend cannot double a command. If the fresh
+    # session gets 0x44 too, it really is the T-Box allow-list (#18). With the README's second
+    # account the re-login only touches the dashboard's own account; on a shared account it signs
+    # the phone app out once, which beats a command that can never work.
+    if _refused_44(plain, d) and _token_age() > RELOGIN_44_AGE:
+        mode = d.get("mode")
+        try:
+            auth.login()
+            d = _send_control_once(vid, dsn, data, timeout)
+            d["mode"] = mode
+            d["relogged"] = True
+        except Exception as e:
+            d["relogin_error"] = str(e)[:160]
     return d
+
+RELOGIN_44_AGE = 3600     # s: a 0x44 from a token younger than this is taken as the allow-list at once
+
+def _token_age():
+    import auth
+    try: return time.time() - os.path.getmtime(auth.TOKEN_FILE)
+    except Exception: return float("inf")
+
+def _refused_44(op, d):
+    return str(d.get("code")) == "0000" and control_verdict(op, d.get("data"))[1] == "44"
 
 def _frame_rejected(op, d):
     """True only when the T-Box could not read the frame: code 0000 with a bare 2-byte '74RR'
@@ -2557,6 +2583,9 @@ class H(BaseHTTPRequestHandler):
                 d = send_control(op, body.get("timeOut") or 20)
                 reached = str(d.get("code")) == "0000"
                 done, res, reason = control_verdict(op, d.get("data")) if reached else (False, None, None)
+                if res == "44" and d.get("relogged"):
+                    reason = ("No operation permission, even after refreshing the session: this "
+                              "CarLinko account isn't authorised on the car's T-Box")
                 # ok = reached the T-Box and not refused. confirmed = the car itself answered 00;
                 # a 0000 with no verdict (car asleep / weak signal) is ok but NOT confirmed.
                 self._send(200, json.dumps({"ok": reached and done, "confirmed": reached and res == "00",
