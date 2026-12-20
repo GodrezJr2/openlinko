@@ -33,12 +33,32 @@ final class Amb {
     static final int SOC = 0x214012cc;        // BMSH_SOCDISP_43B, percent * 100
     static final int[] DOORS = {0x2140139a, 0x2140139b, 0x2140139e, 0x2140139d}; // driver, passenger, rear L, rear R
 
-    // CAN 0x283 per-zone matrix: declared in this VHAL, used by no stock app. Unknown whether the J5 listens.
-    static int zoneAuth(int z) { return 0x21401576 + z - 1; }   // IHU_25_AMBLIG01..14AUTHN_283
-    static int zoneFade(int z) { return 0x21401587 + z - 1; }   // IHU_25_AMBLIG01..14FADEENA_283
-    static final int Z_BRI = 0x21401585, Z_COLOR = 0x21401586;  // AMBLIGBRIADJ / AMBLIGCOLORADJ
-    static final int Z_FADESTEP = 0x21401597, Z_FLOWMODE = 0x21401599;
-    static final int[] Z_FLOW = {0x21401595, 0x21401596, 0x21401598}; // zones 12, 13, 14 FLNGENA
+    // CAN 0x283 per-zone matrix (IHU_25_AMBLIG01..14 0x21401576.., COLORADJ 0x21401586, BRIADJ 0x21401585) is
+    // declared in this VHAL, but tested in the car on 20 Dec 2026: no lamp reacts. No per-zone control.
+
+    /** Hue in degrees (0..360) of a palette index, from its preview RGB. */
+    static float hue(int idx) {
+        int c = rgb(idx);
+        float r = ((c >> 16) & 255) / 255f, g = ((c >> 8) & 255) / 255f, b = (c & 255) / 255f;
+        float max = Math.max(r, Math.max(g, b)), min = Math.min(r, Math.min(g, b)), d = max - min;
+        if (d == 0) return 0;
+        float h = max == r ? ((g - b) / d) % 6 : max == g ? (b - r) / d + 2 : (r - g) / d + 4;
+        h *= 60;
+        return h < 0 ? h + 360 : h;
+    }
+
+    /** The ring colour whose hue is nearest to h degrees. */
+    static int nearestHue(float h) {
+        h = ((h % 360) + 360) % 360;
+        int best = RING[0];
+        float bd = 999;
+        for (int idx : RING) {
+            float d = Math.abs(hue(idx) - h);
+            d = Math.min(d, 360 - d);
+            if (d < bd) { bd = d; best = idx; }
+        }
+        return best;
+    }
 
     /** Preview RGB of index i is RGB[i-1] (ColorConstants.colors). Only a preview: the module decides the real tint. */
     static final int[] RGB = {

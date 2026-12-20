@@ -195,5 +195,89 @@ final class Effects {
         });
     }
 
+    /** Music mode stand-in so the service loop can tell it apart; the lamp writes come from Beat, not from here. */
+    static final Effect MUSIC = new Effect("music", "Musik", "Ikut ketukan lagu") {
+        @Override Chunk next(Ctx c) { Chunk k = new Chunk(); k.waitMs = 20; return k; }
+    };
+
+    /**
+     * Beat follower. Fed one spectrum frame at a time (about 20 per second): bass energy, total energy and the
+     * spectral centroid in Hz. A kick = bass jumps well above its own recent average. On a kick the lamp flashes
+     * to brightness 5 and jumps to the next colour; between kicks it sinks back. The colours come from the song:
+     * bass-heavy songs sit in pink, red and purple, bright ones in blue and teal, alternating either side each beat.
+     */
+    static final class Beat {
+        float sens = 0.5f;                  // 0..1, higher = more beats
+        float avg, cent = 2000;
+        long last = -100000, quietSince = -1;
+        int beats, flip, bri = -1, cur = -1;
+        final long[] times = new long[9];
+        String status = "menunggu suara";
+
+        List<Amb.Step> feed(float bass, float total, float centHz, long t, Ctx c) {
+            List<Amb.Step> out = new ArrayList<>();
+            boolean silent = total < 0.5f;
+            int floor = Math.max(1, Math.min(3, c.bri));
+            if (silent) {
+                if (quietSince < 0) quietSince = t;
+                if (t - quietSince > 1500) {                     // music stopped: dim, drift home
+                    setBri(out, Math.max(1, floor - 1));
+                    if (cur != c.base && (t / 300) % 2 == 0) {
+                        java.util.List<Integer> p = Amb.path(cur < 0 ? c.base : cur, c.base);
+                        if (!p.isEmpty()) setColor(out, p.get(0), c);
+                    }
+                    status = "sunyi";
+                }
+                return out;
+            }
+            quietSince = -1;
+            cent = cent * 0.95f + centHz * 0.05f;
+            float k = lerp(1.7f, 1.2f, sens);
+            boolean kick = avg > 0 && bass > avg * k && bass > total * 0.08f && t - last > 260;
+            avg = avg == 0 ? bass : avg * 0.88f + bass * 0.12f;
+            if (kick) {
+                System.arraycopy(times, 1, times, 0, times.length - 1);
+                times[times.length - 1] = t;
+                last = t;
+                beats++;
+                float bright = Math.max(0, Math.min(1, (cent - 700) / 3300f));
+                float h = 335 - bright * 160;                     // 335 pink-red ... 175 teal
+                flip++;
+                h += (flip % 2 == 0 ? 28 : -28) + (flip % 8 == 0 ? 90 : 0);
+                setColor(out, Amb.nearestHue(h), c);
+                setBri(out, 5);
+            } else if (t - last > 300) {
+                setBri(out, floor);
+            } else if (t - last > 120) {
+                setBri(out, Math.max(floor, 4));
+            }
+            int bpm = bpm();
+            status = "ketukan " + beats + (bpm > 0 ? "  ·  ~" + bpm + " BPM" : "") + "  ·  nada " + Math.round(cent) + " Hz";
+            return out;
+        }
+
+        int bpm() {
+            List<Long> iv = new ArrayList<>();
+            for (int i = 1; i < times.length; i++)
+                if (times[i - 1] > 0) { long d = times[i] - times[i - 1]; if (d >= 280 && d <= 1500) iv.add(d); }
+            if (iv.size() < 4) return 0;
+            java.util.Collections.sort(iv);
+            return Math.round(60000f / iv.get(iv.size() / 2));
+        }
+
+        private void setBri(List<Amb.Step> out, int b) {
+            if (b == bri) return;
+            bri = b;
+            out.add(Amb.set(Amb.SET_BRI, b, 0));
+        }
+
+        private void setColor(List<Amb.Step> out, int idx, Ctx c) {
+            if (idx == cur) return;
+            cur = idx;
+            c.cur = idx;
+            out.add(Amb.set(Amb.SET_COLOR, idx, 0));
+        }
+    }
+
     private Effects() { }
 }

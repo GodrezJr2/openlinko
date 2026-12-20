@@ -30,12 +30,11 @@ public class MainActivity extends Activity {
 
     private final Handler h = new Handler(Looper.getMainLooper());
     private float k = 1f;
-    private TextView statusT, statusS, logT, zoneVals, glow;
+    private TextView statusT, statusS, logT, musicT, glow;
     private View warnRow;
     private final List<View> swatches = new ArrayList<>();
     private final List<Button> effectBtns = new ArrayList<>();
     private final List<Button> briBtns = new ArrayList<>();
-    private int zColor = 3, zBri = 5, zFadeStep = 5, zFlowMode = 1, zLast = 1;
 
     private int dp(float v) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v * k, getResources().getDisplayMetrics());
@@ -193,6 +192,18 @@ public class MainActivity extends Activity {
         bb[6] = button("Mati", v -> { if (svc() != null) svc().power(false); });
         br.addView(row(bb));
 
+        // ---- music
+        LinearLayout mu = card(left, "Musik", "Lampu ikut ketukan lagu yang diputar di headunit. Kedip di tiap kick, warna ikut karakter lagu.");
+        musicT = text("", 13, ACC, false);
+        mu.addView(musicT);
+        mu.addView(row(button("Mulai musik", v -> { if (svc() != null) svc().startEffect("music"); refresh(); }),
+                button("Stop", v -> { if (svc() != null) svc().startEffect(null); refresh(); })));
+        mu.addView(text("Kepekaan ketukan", 13, MUT, false));
+        float sens = AmbientService.prefs(this).getFloat("sens", 0.5f);
+        mu.addView(slider(100, Math.round(sens * 100), new OnSlide() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean u) { if (u && svc() != null) svc().setSens(p / 100f); }
+        }));
+
         // ---- effects
         LinearLayout ef = card(left, "Efek", "Jalan terus walau app ditutup. Warna dasar = warna yang kamu tap.");
         GridLayout eg = new GridLayout(this);
@@ -221,43 +232,6 @@ public class MainActivity extends Activity {
         pr.addView(row(button("Ukur latensi", v -> { if (svc() != null) svc().probeLatency(); }),
                 button("Tes kecepatan langkah", v -> { if (svc() != null) svc().probeRate(); })));
 
-        LinearLayout zn = card(right, "Tes 2 · Zona (CAN 0x283)",
-                "Belum tentu didengar J5. Tap zona, lihat lampu mana yang berubah, catat. Selesai: Pulihkan.");
-        zoneVals = text("", 13, ACC, false);
-        zn.addView(zoneVals);
-        zn.addView(row(button("warna −", v -> { zColor = Math.max(0, zColor - 1); zoneLabel(); }),
-                button("warna +", v -> { zColor = Math.min(255, zColor + 1); zoneLabel(); }),
-                button("terang −", v -> { zBri = Math.max(0, zBri - 1); zoneLabel(); }),
-                button("terang +", v -> { zBri = Math.min(255, zBri + 1); zoneLabel(); }),
-                button("terang ×10", v -> { zBri = zBri >= 100 ? 1 : zBri * 10; zoneLabel(); })));
-        GridLayout zg = new GridLayout(this);
-        zg.setColumnCount(8);
-        for (int z = 0; z <= 15; z++) {
-            final int zone = z == 15 ? -1 : z;
-            String label = z == 0 ? "Semua" : z == 15 ? "Lepas" : String.valueOf(z);
-            Button x = button(label, v -> {
-                if (zone > 0) zLast = zone;
-                if (svc() != null) svc().zone(zone, zColor, zBri);
-                zoneLabel();
-            });
-            GridLayout.LayoutParams lp = new GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED, 1f),
-                    GridLayout.spec(GridLayout.UNDEFINED, 1f));
-            lp.width = 0;
-            lp.setMargins(dp(3), dp(6), dp(3), 0);
-            zg.addView(x, lp);
-        }
-        zn.addView(zg);
-        zn.addView(row(button("Fade zona terakhir ON", v -> { if (svc() != null) svc().zoneFade(zLast, true, zFadeStep); }),
-                button("Fade OFF", v -> { if (svc() != null) svc().zoneFade(zLast, false, zFadeStep); }),
-                button("step −", v -> { zFadeStep = Math.max(0, zFadeStep - 1); zoneLabel(); }),
-                button("step +", v -> { zFadeStep = Math.min(255, zFadeStep + 1); zoneLabel(); })));
-        zn.addView(row(button("Flow 12-14 ON", v -> { if (svc() != null) svc().zoneFlow(true, zFlowMode); }),
-                button("Flow OFF", v -> { if (svc() != null) svc().zoneFlow(false, zFlowMode); }),
-                button("mode −", v -> { zFlowMode = Math.max(0, zFlowMode - 1); zoneLabel(); }),
-                button("mode +", v -> { zFlowMode = Math.min(15, zFlowMode + 1); zoneLabel(); })));
-        zn.addView(row(button("Pulihkan lampu normal", v -> { if (svc() != null) svc().restore(); })));
-        zoneLabel();
-
         LinearLayout lg = card(right, "Log", "Terbaru di atas. Foto/kirim ini ke Claude setelah tes.");
         logT = text("", 12, MUT, false);
         logT.setTypeface(Typeface.MONOSPACE);
@@ -276,11 +250,6 @@ public class MainActivity extends Activity {
         sv.addView(col);
         root.addView(sv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, weight));
         return col;
-    }
-
-    private void zoneLabel() {
-        zoneVals.setText("warna=" + zColor + "  terang=" + zBri + "  fade step=" + zFadeStep + "  flow mode=" + zFlowMode
-                + "  zona terakhir=" + zLast);
     }
 
     private final Runnable tick = new Runnable() {
@@ -314,6 +283,8 @@ public class MainActivity extends Activity {
         int ub = s == null ? -1 : s.bri();
         for (int i = 0; i < briBtns.size(); i++)
             briBtns.get(i).setBackground(round(i + 1 == ub ? 0xFF1F3B33 : 0xFF22252C, i + 1 == ub ? ACC : 0, 12));
+        boolean mOn = "music".equals(AmbientService.effectId);
+        musicT.setText(mOn ? "Jalan  ·  " + AmbientService.musicInfo : "Mati");
         logT.setText(AmbientService.logText());
     }
 }

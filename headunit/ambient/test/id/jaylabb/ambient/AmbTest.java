@@ -89,6 +89,33 @@ public class AmbTest {
         for (int n = 0; n < 20; n++) bt.next(c);
         ok(Amb.pos(c.cur) == Math.round(Amb.pos(1) * 0.746f), "SOC 74.6% between red and green (" + c.cur + ")");
 
+        // hue helpers
+        ok(Amb.nearestHue(0) == 3 || Amb.hue(Amb.nearestHue(0)) < 15 || Amb.hue(Amb.nearestHue(0)) > 345, "hue 0 -> a red (" + Amb.nearestHue(0) + ")");
+        // beat: 120 BPM kicks at 20 frames/s, then silence
+        Effects.Beat bt2 = new Effects.Beat();
+        Effects.Ctx mc = new Effects.Ctx();
+        mc.base = 19; mc.bri = 5;
+        boolean vals = true; int flashes = 0, writes = 0;
+        java.util.Random r = new java.util.Random(1);
+        for (int f = 0; f < 200; f++) {                 // 10 s
+            long tt = f * 50L;
+            float bass = (f % 10 == 0) ? 900 + r.nextInt(100) : 120 + r.nextInt(60);
+            for (Amb.Step st : bt2.feed(bass, bass * 3 + 500, 2500, tt, mc)) {
+                writes++;
+                if (st.prop == Amb.SET_BRI && st.vals[0] == 5) flashes++;
+                if (st.prop == Amb.SET_COLOR && (st.vals[0] < 1 || st.vals[0] > 62)) vals = false;
+                if (st.prop == Amb.SET_BRI && (st.vals[0] < 1 || st.vals[0] > 5)) vals = false;
+            }
+        }
+        ok(bt2.beats >= 18 && bt2.beats <= 20 && Math.abs(bt2.bpm() - 120) <= 2, "120 BPM kicks -> " + bt2.beats + " beats, " + bt2.bpm() + " BPM");
+        ok(vals && flashes == bt2.beats, "every beat flashes to 5, values valid (" + writes + " writes in 10 s)");
+        int quietWrites = 0;
+        for (int f = 200; f < 260; f++) quietWrites += bt2.feed(0, 0, 0, f * 50L, mc).size();
+        ok(bt2.bri < 5 && bt2.beats <= 20 && quietWrites < 25, "silence: no beats, dims (" + quietWrites + " writes, bri " + bt2.bri + ")");
+        Effects.Beat bt3 = new Effects.Beat();
+        for (int f = 0; f < 200; f++) bt3.feed(150 + r.nextInt(40), 1000, 2500, f * 50L, mc);
+        ok(bt3.beats <= 2, "steady hum without kicks -> few beats (" + bt3.beats + ")");
+
         System.out.println(fails == 0 ? "ALL PASS" : fails + " FAILED");
         System.exit(fails == 0 ? 0 : 1);
     }

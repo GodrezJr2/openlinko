@@ -30,7 +30,7 @@ import java.util.Map;
 
 /**
  * Owns the one ADB link to the head unit's own adbd (127.0.0.1:5555) and a single car thread that runs
- * one-off jobs (tap a colour, brightness, probes, zone tests) first and effect chunks in between.
+ * one-off jobs (tap a colour, brightness, probes) first and effect chunks in between.
  */
 public class AmbientService extends Service {
     static final String CHANNEL = "amb";
@@ -40,6 +40,7 @@ public class AmbientService extends Service {
     static volatile String link = "menghubungkan";
     static volatile int stOn = -1, stBri = -1, stColor = -1, stMusic = -1, stDrive = -1;
     static volatile String effectId = null;
+    static volatile String musicInfo = "";
     static final LinkedList<String> LOG = new LinkedList<>();
 
     interface Job { void run(Car car) throws Exception; }
@@ -51,6 +52,10 @@ public class AmbientService extends Service {
     private volatile boolean quit;
     private Thread thread;
     volatile int transMs = 90;
+    private final java.util.LinkedHashMap<Integer, Integer> musicQ = new java.util.LinkedHashMap<>();
+    private final MusicTap tap = new MusicTap();
+    private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+    final Effects.Beat beat = new Effects.Beat();
 
     // ---- lifecycle -------------------------------------------------------------------------------------------
 
@@ -62,6 +67,7 @@ public class AmbientService extends Service {
         ctx.bri = p.getInt("bri", 5);
         ctx.tempo = p.getFloat("tempo", 0.5f);
         transMs = p.getInt("trans", 90);
+        beat.sens = p.getFloat("sens", 0.5f);
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Ambient", NotificationManager.IMPORTANCE_MIN));
         startForeground(1, new Notification.Builder(this, CHANNEL)
@@ -126,7 +132,9 @@ public class AmbientService extends Service {
     void setTrans(int ms) { transMs = ms; prefs(this).edit().putInt("trans", ms).apply(); }
 
     void startEffect(String id) {
-        Effects.Effect e = Effects.byId(id);
+        Effects.Effect e = "music".equals(id) ? Effects.MUSIC : Effects.byId(id);
+        if (effect == Effects.MUSIC && e != Effects.MUSIC) stopMusic();
+        if (e == Effects.MUSIC && effect != Effects.MUSIC) startMusic();
         synchronized (lock) {
             effect = e;
             effectId = e == null ? null : e.id;
@@ -141,6 +149,66 @@ public class AmbientService extends Service {
             car.run(s);
             ctx.cur = ctx.base;
         });
+    }
+
+    void setSens(float v) { beat.sens = v; prefs(this).edit().putFloat("sens", v).apply(); }
+
+    /** Own music mode: switch the stock one off (it locks the colour), allow ourselves to record, open the tap. */
+    private void startMusic() {
+        beat.cur = ctx.cur;
+        beat.bri = -1;
+        post(car -> {
+            if (stMusic == 1 || stDrive == 1) {
+                List<Amb.Step> s = new ArrayList<>();
+                s.add(Amb.merge(Amb.SET_MUSIC, Amb.SET_DRIVE));
+                s.add(Amb.set(Amb.SET_MUSIC, 2, 0));
+                s.add(Amb.set(Amb.SET_DRIVE, 2, 0));
+                car.run(s);
+            }
+            String g = car.sh("pm grant " + getPackageName() + " android.permission.RECORD_AUDIO 2>&1").trim();
+            if (!g.isEmpty()) log(this, "pm grant: " + g);
+            main.post(() -> {
+                String err = tap.start(this::onFrame);
+                log(this, err == null ? "musik: mendengarkan (" + tap.rateMilliHz / 1000 + " frame/detik)"
+                        : "musik: Visualizer gagal: " + err);
+                if (err == null) main.postDelayed(musicWatch, 5000);
+            });
+        });
+    }
+
+    private void stopMusic() {
+        main.removeCallbacks(musicWatch);
+        main.post(tap::stop);
+        synchronized (lock) { musicQ.clear(); }
+        musicInfo = "";
+    }
+
+    private long statBeats, statFrames;
+    private float statMax;
+
+    /** Every 5 s: a line in the log so a car test shows whether the tap hears anything. */
+    private final Runnable musicWatch = new Runnable() {
+        @Override public void run() {
+            if (effect != Effects.MUSIC) return;
+            int fr = tap.frames;
+            log(AmbientService.this, "musik: " + (fr - statFrames) / 5 + " frame/s, puncak " + Math.round(statMax)
+                    + ", ketukan +" + (beat.beats - statBeats) + (statMax < 0.5f ? "  (SUNYI: lagu diputar dari mana?)" : ""));
+            statFrames = fr;
+            statBeats = beat.beats;
+            statMax = 0;
+            main.postDelayed(this, 5000);
+        }
+    };
+
+    private void onFrame(float bass, float total, float centHz, long t) {
+        statMax = Math.max(statMax, total);
+        List<Amb.Step> out = beat.feed(bass, total, centHz, t, ctx);
+        musicInfo = beat.status;
+        if (out.isEmpty()) return;
+        synchronized (lock) {
+            for (Amb.Step st : out) { musicQ.remove(st.prop); musicQ.put(st.prop, st.vals[0]); }
+            lock.notifyAll();
+        }
     }
 
     void unlinkModes() {
@@ -213,64 +281,6 @@ public class AmbientService extends Service {
         });
     }
 
-    // ---- zone matrix (CAN 0x283) -----------------------------------------------------------------------------
-
-    /** zone 1..14 lights alone, 0 = all zones, -1 = release all. Everything leaves in one merged frame. */
-    void zone(int zone, int color, int bri) {
-        post(car -> {
-            int[] props = new int[16];
-            for (int z = 1; z <= 14; z++) props[z - 1] = Amb.zoneAuth(z);
-            props[14] = Amb.Z_COLOR;
-            props[15] = Amb.Z_BRI;
-            List<Amb.Step> s = new ArrayList<>();
-            s.add(Amb.merge(props));
-            for (int z = 1; z <= 14; z++) s.add(Amb.set(Amb.zoneAuth(z), zone == 0 || zone == z ? 1 : 0, 0));
-            s.add(Amb.set(Amb.Z_COLOR, zone < 0 ? 0 : color, 0));
-            s.add(Amb.set(Amb.Z_BRI, zone < 0 ? 0 : bri, 0));
-            car.run(s);
-            log(this, "ZONA " + (zone < 0 ? "lepas semua" : zone == 0 ? "semua" : String.valueOf(zone))
-                    + " color=" + color + " bri=" + bri + "  -> lampu mana yang berubah?");
-        });
-    }
-
-    void zoneFade(int zone, boolean on, int stepTime) {
-        post(car -> {
-            List<Amb.Step> s = new ArrayList<>();
-            s.add(Amb.merge(Amb.zoneFade(zone), Amb.Z_FADESTEP));
-            s.add(Amb.set(Amb.zoneFade(zone), on ? 1 : 0, 0));
-            s.add(Amb.set(Amb.Z_FADESTEP, stepTime, 0));
-            car.run(s);
-            log(this, "ZONA " + zone + " fade=" + (on ? 1 : 0) + " step=" + stepTime);
-        });
-    }
-
-    void zoneFlow(boolean on, int mode) {
-        post(car -> {
-            List<Amb.Step> s = new ArrayList<>();
-            s.add(Amb.merge(Amb.Z_FLOW[0], Amb.Z_FLOW[1], Amb.Z_FLOW[2], Amb.Z_FLOWMODE));
-            for (int p : Amb.Z_FLOW) s.add(Amb.set(p, on ? 1 : 0, 0));
-            s.add(Amb.set(Amb.Z_FLOWMODE, mode, 0));
-            car.run(s);
-            log(this, "FLOW zona 12-14 " + (on ? "on" : "off") + " mode=" + mode);
-        });
-    }
-
-    /** After zone tests: release the matrix and send the normal colour, brightness and on again. */
-    void restore() {
-        zone(-1, 0, 0);
-        zoneFlow(false, 0);
-        post(car -> {
-            List<Amb.Step> s = new ArrayList<>();
-            s.add(Amb.merge(Amb.SET_ON, Amb.SET_COLOR));
-            s.add(Amb.set(Amb.SET_ON, 1, 0));
-            s.add(Amb.set(Amb.SET_COLOR, ctx.base, 0));
-            s.add(Amb.set(Amb.SET_BRI, ctx.bri, 0));
-            car.run(s);
-            ctx.cur = ctx.base;
-            log(this, "dipulihkan ke warna " + ctx.base + ", brightness " + ctx.bri);
-        });
-    }
-
     // ---- car thread ------------------------------------------------------------------------------------------
 
     private void loop() {
@@ -304,7 +314,15 @@ public class AmbientService extends Service {
                         try { j.run(car); } catch (IOException io) { throw io; } catch (Exception ex) { log(this, "gagal: " + ex); }
                         continue;
                     }
-                    if (e != null) {
+                    if (e == Effects.MUSIC) {
+                        List<Amb.Step> s = new ArrayList<>();
+                        synchronized (lock) {
+                            for (Map.Entry<Integer, Integer> m : musicQ.entrySet()) s.add(Amb.set(m.getKey(), m.getValue(), 0));
+                            musicQ.clear();
+                            if (s.isEmpty() && jobs.isEmpty() && effect == e) lock.wait(40);
+                        }
+                        if (!s.isEmpty()) car.run(s);
+                    } else if (e != null) {
                         if (e.sensors.length > 0) ctx.sensors = car.read(e.sensors);
                         Effects.Chunk k = e.next(ctx);
                         if (!k.steps.isEmpty()) car.run(k.steps);
