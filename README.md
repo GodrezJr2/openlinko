@@ -358,6 +358,7 @@ These are **applied automatically** from your detected model — the table lives
 | Jaecoo J5 EV (ID) | `58.9` | n/a | `psi` | Reference car. *Indirect* TPMS — reports tyre **status only**, never a pressure |
 | Chery Tiggo 8 PHEV 2025 (ZA) | `18.3` | `1.779` | `bar` | Direct TPMS (raw `136` = 2.42 bar). PHEV — fuel level, fuel consumption and fuel range all decoded ([#2](https://github.com/GodrezJr2/openlinko/issues/2)) |
 | Chery Tiggo 7 PHEV (MY) | `18.3` | `1.779` | `psi` | Same pack and tyre scale as the Tiggo 8 PHEV, independently confirmed ([#3](https://github.com/GodrezJr2/openlinko/issues/3)). Malaysia badges it **`TIGGO 7 CSH`** — matched automatically |
+| Chery Tiggo Cross CSH 2025 (ID) | `1.83` | `1.777` | `psi` | Full hybrid (HEV, no plug). Direct TPMS (`data * 0.01777 * 100`). Fuel tank %, range, HV SoC (`b[28]`), ignition (`b[5]`), speed, and HV charge kW (`b[62:64]`) verified; `b[53]` stays `0.0` |
 | Omoda E5 2025 (UY) | `61` | — | — | LFP, WLTP 15.5 kWh/100 km — owner-confirmed ([#5](https://github.com/GodrezJr2/openlinko/issues/5)). Everything works incl. login, auto-detect and charging |
 
 **If your car isn't listed**, nothing is invented on your behalf: `setup.py` asks for the pack size,

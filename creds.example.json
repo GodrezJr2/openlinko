@@ -26,6 +26,9 @@
     "dimensions": [["Length", 4380, "mm"]]
   },
   "powertrain": "auto",
+  "tank_liters": 51.0,
+  "read_only": false,
+  "read_only_comment": "OPTIONAL: set true to block POST /api/control and /api/forcerefresh with HTTP 403 and hide control buttons in V2",
   "chemistry": "lfp",
   "full_charge_days": 7,
   "resync_km": "skip",
