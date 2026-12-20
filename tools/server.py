@@ -2284,7 +2284,7 @@ class H(BaseHTTPRequestHandler):
                                         "authed": self._authed()}).encode(), "application/json")
             return
         if _gated() and not self._authed() and path not in self._PUBLIC:
-            if path in ("/", "/index.html", "/v2.html", "/addons"):  # gated + locked -> show the unlock page
+            if path in ("/", "/index.html", "/v2.html", "/addons", "/monitor", "/monitor.html"):  # gated + locked -> show the unlock page
                 with open(os.path.join(WEB, "login.html"), "rb") as f:
                     self._send(200, f.read(), "text/html; charset=utf-8")
                 return
@@ -2464,6 +2464,46 @@ class H(BaseHTTPRequestHandler):
                 _trip_cache["trip:" + qs] = (time.time(), plan)
             self._send(200, json.dumps(plan).encode(), "application/json")
             return
+        if path.startswith("/api/monitor/"):
+            if not self._authed():
+                self._send(401, b'{"error":"auth"}', "application/json"); return
+            import monitor as M
+            mod = sys.modules[__name__]
+            q = urllib.parse.parse_qs(self.path.partition("?")[2])
+            g1 = lambda k, d=None: (q.get(k) or [d])[0]
+            rng = g1("range", "24h")
+            try:
+                t0 = int(g1("from")) if g1("from") is not None else None
+                t1 = int(g1("to")) if g1("to") is not None else None
+            except ValueError:
+                self._send(400, b'{"error":"from/to must be unix seconds"}', "application/json"); return
+            sub = path[len("/api/monitor/"):]
+            if sub == "series":
+                res = M.monitor_series(mod, rng, g1("bucket", "auto"), t0, t1)
+                self._send(200, json.dumps(res).encode(), "application/json"); return
+            if sub == "cycles":
+                res = M.monitor_cycles(mod, rng, t0, t1)
+                self._send(200, json.dumps(res).encode(), "application/json"); return
+            if sub == "events":
+                res = M.monitor_events(mod, rng, t0, t1, g1("cat"))
+                self._send(200, json.dumps(res).encode(), "application/json"); return
+            if sub == "monitors":
+                res = M.monitor_monitors(mod)
+                self._send(200, json.dumps(res).encode(), "application/json"); return
+            if sub == "bytes":
+                b_str = g1("byte")
+                try:
+                    b_idx = int(b_str) if b_str is not None else None
+                    w = int(g1("width", "1"))
+                except ValueError:
+                    self._send(400, b'{"error":"byte/width must be int"}', "application/json"); return
+                res = M.monitor_bytes(mod, rng, t0, t1, b_idx, w)
+                self._send(200, json.dumps(res).encode(), "application/json"); return
+            if sub == "export":
+                blob, ctype, fname = M.monitor_export(mod, rng, t0, t1, g1("format", "csv"))
+                self._send(200, blob, ctype, {"Content-Disposition": f'attachment; filename="{fname}"'})
+                return
+            self._send(404, b'{"error":"unknown monitor endpoint"}', "application/json"); return
         if path == "/api/history":                     # monthly calendar view: per-day km/kWh/charging
             qs = self.path.split("?", 1)[1] if "?" in self.path else ""
             q = urllib.parse.parse_qs(qs)
@@ -2476,6 +2516,8 @@ class H(BaseHTTPRequestHandler):
             return
         if path in ("/addons", "/addons.html"):      # add-ons only: v2's head unit page, no car account needed
             path = "/v2.html"
+        if path in ("/monitor", "/monitor.html"):
+            path = "/monitor.html"
         if path == "/":
             if not is_configured():
                 path = "/login.html"                          # first run -> login page
