@@ -263,6 +263,10 @@ def _do_login():
         raise _Rejected({"code": "notoken", "msg": f"login ok but no token in response: {d}"})
     with open(TOKEN_FILE, "w") as f:
         f.write(token)
+    try:
+        os.chmod(TOKEN_FILE, 0o600)
+    except Exception:
+        pass
     return token
 
 if __name__ == "__main__":
