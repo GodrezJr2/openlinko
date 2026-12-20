@@ -113,12 +113,15 @@ def learn_from_config(c, v):
     if not isinstance(cfg, dict):
         return
 
-    # Tyre scale. The platform states it outright, e.g. appKpaFormula = "data * 1.373" -- exactly
-    # the number owners of direct-TPMS cars previously had to derive against their own dashboard.
+    # Tyre scale. The platform states it outright, e.g. appKpaFormula = "data * 1.373" or chained
+    # factors like "data * 0.01777 * 100" (Tiggo Cross CSH) -- multiply every factor in the chain.
     formula = str(cfg.get("appKpaFormula") or cfg.get("webTirePressureFormula") or "")
-    m = re.search(r"data\s*\*\s*([0-9]*\.?[0-9]+)", formula)
+    m = re.search(r"data((?:\s*\*\s*[0-9]*\.?[0-9]+)+)", formula)
     if m:
-        scale = float(m.group(1))
+        scale = 1.0
+        for f_str in re.findall(r"[0-9]*\.?[0-9]+", m.group(1)):
+            scale *= float(f_str)
+        scale = round(scale, 6)
         have = c.get("tpms_scale")
         if have is None:
             c["tpms_scale"] = scale
@@ -127,11 +130,14 @@ def learn_from_config(c, v):
             say(f"  note: CarLinko says tyre scale is {scale}, your creds.json has {have} "
                 f"- keeping yours (delete tpms_scale to use theirs)")
 
-    # Powertrain. A BEV reports powerConsumption only; a plug-in hybrid reports both.
+    # Powertrain. BEV = powerConsumption only; PHEV = both; HEV/ICE = fuelConsumption only (no plug).
     fuel, power = bool(cfg.get("fuelConsumption")), bool(cfg.get("powerConsumption"))
     if fuel and power and not c.get("powertrain"):
         c["powertrain"] = "phev"
         say("  detected a plug-in hybrid - fuel readouts enabled")
+    elif fuel and not power and not cfg.get("ScheduledCharging") and not c.get("powertrain"):
+        c["powertrain"] = "hev"
+        say("  detected a non-plug-in hybrid (HEV) - fuel readouts enabled")
 
 
 def ask_battery(c, model):

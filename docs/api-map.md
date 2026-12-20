@@ -340,6 +340,27 @@ The dashboard now surfaces `charging.mode` (`ac`/`dc`), `charging.state`, `charg
 own `charge_power_kw` for `charging.rate_kw` over the SoC-derived estimate. `wltc_range_km` is
 exposed at the API level.
 
+### Non-plug-in HEV notes — Tiggo Cross CSH 2025 (SEA, 79-byte frames)
+
+Validated against a **Chery Tiggo Cross CSH 2025 (Indonesia, SEA region)** over real drives
+(city crawl + urban trips, 300+ logged frames):
+
+| Offset | Signal | Status | Notes |
+|---|---|---|---|
+| `b[5]` | Ignition / READY state | Confirmed | `0` = OFF (11.94–12.79 V), `1` = brief transition, `2` = READY/ON (13.84–14.27 V DC-DC active) |
+| `b[12:14]` | 12V aux voltage (`×0.01 V`) | Confirmed | Matches CarLinko app digit-for-digit (`12.57 V`) |
+| `b[14:16]` | Vehicle speed (`÷16 km/h`) | Confirmed | Tracked live driving (`0–43 km/h`) |
+| `b[18:21]` | Odometer (`km`) | Confirmed | Matches CarLinko app; occasional `0` on wake-up frame (filtered) |
+| `b[21]` | Fuel tank (`%`) | Confirmed | Matches CarLinko app; occasional `0` on wake-up frame (filtered) |
+| `b[23]` | A/C flag | Confirmed | `1` while A/C active |
+| `b[24]` | A/C target temp (`°C`) | Confirmed | Matches CarLinko app (`25 °C`) |
+| `b[28]` | HV traction battery SoC (`%`) | Confirmed | **Not shown in the official CarLinko app.** Cycles smoothly `45–52%` |
+| `b[29:31]` & `b[70:72]` | Fuel / total range (`km`) | Confirmed | Both carry the **same** fuel range value (must NOT be summed on HEV) |
+| `b[44:51]` | Direct TPMS (4 psi + 4 temp) | Confirmed | `appKpaFormula = "data * 0.01777 * 100"` (chained multiplier → `tpms_scale = 1.777`) |
+| `b[53]` | Fuel consumption (`L/100km`) | Confirmed `0` | Always `0.0` on Tiggo Cross CSH (no instant fuel rate sent) |
+| `b[62:64]` | HV charging power (`×0.1 kW`) | Inferred / strong | `1.2–23.6 kW` while `b[5]==2`; 100% correlation with HV SoC rising (`51/51`) vs falling (`0/50`) in city driving. Highway parallel/series cruise still needs a capture to confirm whether engine-on zero-surplus reads `0` |
+| `/maps/deviceLocate` | GPS location | Negative (`50052`) | Returned `50052` (no position) on tested Tiggo Cross CSH |
+
 ### Fuel range — RESOLVED ✅ (bytes 70–71)
 
 Three captures settle what one couldn't. The pair is **the car's headline range**: a BEV writes its
