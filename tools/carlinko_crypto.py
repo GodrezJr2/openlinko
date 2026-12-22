@@ -129,9 +129,11 @@ def encrypt_ecb(key, data):
 # ---- CarLinko payload -------------------------------------------------------
 _FIXED_KEY_HEX = "A0F47CB6677BE6A3"
 
-def build_control_payload(opcode, vin, user_id, rand=None):
-    """opcode: hex string like '741001'. Returns the 'data' field for the POST."""
-    frame = bytes.fromhex(opcode) + str(vin).encode() + str(user_id).encode()
+def build_control_payload(opcode, vin, user_id, rand=None, extra=b""):
+    """opcode: hex string like '741001'. Returns the 'data' field for the POST.
+    `extra`: bytes after the user id; only the `7801` authorisation-time frame has any (see
+    docs/control-opcodes.md)."""
+    frame = bytes.fromhex(opcode) + str(vin).encode() + str(user_id).encode() + bytes(extra)
     pad = (-len(frame)) % 16
     frame += b"\x00" * pad
     rb = rand if rand is not None else os.urandom(8)
