@@ -876,7 +876,7 @@ MOTION: one ease token, 140/220/320ms, transform and opacity only, prefers-reduc
       </div>
       <button class="rf" id="hRefresh" aria-label="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9.5a8 8 0 0113.3-2.7L20.5 9.5"/><path d="M20.5 4.5v5h-5"/><path d="M19.5 14.5a8 8 0 01-13.3 2.7L3.5 14.5"/><path d="M3.5 19.5v-5h5"/></svg></button>
     </div>
-    <div class="hrange"><b class="num" id="hRange"><i class="sk sk-range"></i></b><u>km</u></div>
+    <div class="hrange"><b class="num" id="hRange"><i class="sk sk-range"></i></b><u id="hRangeUnit">km</u></div>
     <div class="bars" id="hBars"><i class="sk sk-bar"></i></div>
     <div class="carwrap" id="carWrap">
       <img class="hcar" id="hCar" src="car-generic.svg" alt="Your car" width="330" height="212">
@@ -914,7 +914,7 @@ MOTION: one ease token, 140/220/320ms, transform and opacity only, prefers-reduc
     <div class="vveh">
       <div class="vm" id="aModel">&mdash;</div>
       <button class="ve" id="aEye" aria-label="Show or hide VIN"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6.5 5.5 12 5.5 21.5 12 21.5 12 17.5 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
-      <div class="vo"><span class="num" id="aOdo">&mdash;</span> <u>km total</u></div>
+      <div class="vo"><span class="num" id="aOdo">&mdash;</span> <u id="aOdoUnit">km total</u></div>
       <div class="vv" id="aVin">&mdash;</div>
       <img id="aCar" src="car-generic.svg" alt="">
     </div>
@@ -984,6 +984,15 @@ function applyTheme(t){
     (t === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
   $('themeColor').setAttribute('content', dark ? THEME_DARK : THEME_LIGHT);
 }
+function units(){
+  const u = (S && S.units) || {};
+  return {fuel: u.fuel || 'kml', tyre: u.tyre || (S && S.tyre_unit) || 'psi', dist: u.dist || 'km', temp: u.temp || 'c'};
+}
+function distUnit(){ return units().dist === 'mi' ? 'mi' : 'km'; }
+function distVal(km){ return km == null ? null : Math.round(units().dist === 'mi' ? km * 0.621371 : km); }
+function fmtDist(km){ const v = distVal(km); return v == null ? '—' : v.toLocaleString() + ' ' + distUnit(); }
+function tempUnit(){ return units().temp === 'f' ? '°F' : '°C'; }
+function fmtTemp(c){ return c == null ? '—' : Math.round(units().temp === 'f' ? c * 9 / 5 + 32 : c) + tempUnit(); }
 function setTheme(t){ try{ localStorage.setItem('theme', t); }catch(e){} applyTheme(t); }
 applyTheme(readTheme());
 if(window.matchMedia) matchMedia('(prefers-color-scheme: dark)')
@@ -1219,7 +1228,8 @@ async function fire(op, btn){        // resolves true when the car reported doin
 // ---- hero ----
 function renderHero(){
   $('hModel').textContent = (S.vehicle && S.vehicle.model) || 'My car';
-  countTo($('hRange'), S.range_km != null ? Math.round(S.range_km) : null);
+  countTo($('hRange'), distVal(S.range_km));
+  if($('hRangeUnit')) $('hRangeUnit').textContent = distUnit();
   $('hDot').className = 'dot' + ((S.moving || (S.charging && S.charging.active)) ? ' on' : '');   // green = car busy, not just reachable
   $('hState').textContent =
     S.moving ? 'Driving' : (S.charging && S.charging.active) ? 'Charging' : 'Powered off';
@@ -1481,7 +1491,7 @@ function renderCards(){
     setClim(acTarget);
   });
   wireClimSlide();
-  $('climPwr').onclick = ev => { ev.stopPropagation(); if(!$('climPwr').classList.contains('busy')) acPower(!S.ac_on, $('climPwr')); };
+  if($('climPwr')) $('climPwr').onclick = ev => { ev.stopPropagation(); if(!$('climPwr').classList.contains('busy')) acPower(!S.ac_on, $('climPwr')); };
   acHint();
 
   // warm any value the poll actually changed; rise once on the first paint only
@@ -2643,7 +2653,8 @@ function renderAcct(){
   $('aModel').textContent = (S.vehicle && S.vehicle.model) || 'My car';
   const vin = (S.vehicle && S.vehicle.vin) || '';
   $('aVin').textContent = vin ? (vinShown ? vin : 'VIN ' + vin.slice(0, 3) + '…' + vin.slice(-3)) : '';
-  $('aOdo').textContent = S.odometer != null ? Math.round(S.odometer).toLocaleString() : '—';
+  $('aOdo').textContent = S.odometer != null ? distVal(S.odometer).toLocaleString() : '—';
+  if($('aOdoUnit')) $('aOdoUnit').textContent = distUnit() + ' total';
   $('aCar').src = $('hCar').src;
 
   const th = readTheme();
@@ -2667,9 +2678,15 @@ function renderAcct(){
         toast('OpenLinko · CarLinko, reverse-engineered')},
   ];
 
+  const u = units();
+  const hasFuel = !!(S && (S.hev || S.powertrain === 'phev'));
   $('acctRows').innerHTML =
     segRow('moon', 'Appearance', 'th', [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], th) +
     segRow('car', 'Default view', 'ui', [['v1', 'Classic'], ['v2', 'V2']], ui) +
+    (hasFuel ? segRow('fuel', 'Fuel economy', 'ufuel', [['kml', 'km/L'], ['l100', 'L/100'], ['mpg', 'MPG']], u.fuel) : '') +
+    segRow('tyre', 'Tyre pressure', 'utyre', [['psi', 'PSI'], ['bar', 'bar'], ['kpa', 'kPa']], u.tyre) +
+    segRow('car', 'Distance', 'udist', [['km', 'km'], ['mi', 'mi']], u.dist) +
+    segRow('ac', 'Temperature', 'utemp', [['c', '°C'], ['f', '°F']], u.temp) +
     linkRows.map((r, i) =>
       '<button class="row" data-r="' + i + '"><span class="ri">' + icon(r.ic) + '</span>' +
       '<span class="rl">' + r.t + (r.s ? '<small>' + r.s + '</small>' : '') + '</span>' + CHEV + '</button>').join('');
@@ -2683,6 +2700,18 @@ function renderAcct(){
     renderAcct();
     if(b.dataset.ui === 'v1') toast('Classic will open from the app icon');
   });
+  const bindUnit = (attr, key) => {
+    $('acctRows').querySelectorAll('[data-' + attr + ']').forEach(b => b.onclick = async () => {
+      const r = await api('api/config', {method: 'POST', headers: {'content-type': 'application/json'},
+        body: JSON.stringify({[key]: b.dataset[attr]})});
+      if(r.ok){
+        if(r.units){ S.units = r.units; S.tyre_unit = r.units.tyre; }
+        await load(); renderAll(true); renderAcct(); toast('Unit updated');
+      } else toast(r.error || 'Failed to save unit');
+    });
+  };
+  bindUnit('ufuel', 'fuel_unit'); bindUnit('utyre', 'tyre_unit');
+  bindUnit('udist', 'dist_unit'); bindUnit('utemp', 'temp_unit');
   $('aNote').textContent = 'Data source: your own CarLinko account, self-hosted. Nothing leaves this server.';
 }
 

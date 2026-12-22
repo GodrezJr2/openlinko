@@ -514,12 +514,26 @@ def _cookie_sid(cookie_header):
 def _psi_raw(x):
     # raw tyre byte -> PSI, always (used for internal soft/hard thresholds regardless of display unit)
     return None if x == 0xFF else x * TPMS_SCALE * 0.145038
+def _units():
+    c = _creds()
+    fuel = str(c.get("fuel_unit") or "kml").lower()
+    tyre = str(c.get("tyre_unit") or TYRE_UNIT or "psi").lower()
+    dist = str(c.get("dist_unit") or "km").lower()
+    temp_u = str(c.get("temp_unit") or "c").lower()
+    return {
+        "fuel": fuel if fuel in ("kml", "l100", "mpg") else "kml",
+        "tyre": tyre if tyre in ("psi", "bar", "kpa") else "psi",
+        "dist": dist if dist in ("km", "mi") else "km",
+        "temp": temp_u if temp_u in ("c", "f") else "c",
+    }
+
 def pressure(x):
     # raw tyre byte -> value in the configured display unit (psi | bar | kpa)
     if x == 0xFF: return None
     kpa = x * TPMS_SCALE
-    if TYRE_UNIT == "bar": return round(kpa / 100.0, 2)
-    if TYRE_UNIT == "kpa": return round(kpa)
+    tu = _units()["tyre"]
+    if tu == "bar": return round(kpa / 100.0, 2)
+    if tu == "kpa": return round(kpa)
     return round(kpa * 0.145038, 1)
 def temp(x): return None if x == 0xFF else int(x * 0.65 - 40)   # truncated, as the app does (#15)
 
@@ -1521,6 +1535,8 @@ def _summary():
                defrost_front=dec.get("defrost_front"), wheel_heat=dec.get("wheel_heat"),
                windshield_heat=dec.get("windshield_heat"), air_purifier=dec.get("air_purifier"))
     out["age_min"] = round((time.time() - ts) / 60, 1)
+    out["tyre_unit"] = _units()["tyre"]
+    out["units"] = _units()
     out["online"] = out["age_min"] is not None and out["age_min"] < 40
     # Fuel side of a PHEV. Decided over the whole window, not the latest frame, so a car sitting at
     # an empty tank still counts as a PHEV. A BEV reports 0 for both bytes forever and stays "bev",
@@ -2102,6 +2118,12 @@ def _stream_publish(raw):
 def _cache_hit(raw):
     st = _stream_state
     return st["body"] is not None and raw == st["raw"] and time.time() - st["built"] < STREAM_FRESH
+
+def _invalidate_summary():
+    """Force the next /api/summary or /api/stream read to rebuild after config changes."""
+    with _stream_cv:
+        _stream_state["body"] = None
+        _stream_state["built"] = 0.0
 
 def cached_summary():
     """Summary body, rebuilt only when the newest frame changed or the cache is STREAM_FRESH old.
@@ -2686,7 +2708,7 @@ class H(BaseHTTPRequestHandler):
                 # server never understood the field (see the app's car-photo capability probe).
                 if not isinstance(body, dict):
                     body = {}
-                fields = ("resync_km", "car_image")
+                fields = ("resync_km", "car_image", "fuel_unit", "tyre_unit", "dist_unit", "temp_unit")
                 known = [k for k in fields if k in body]
                 if not known:
                     self._send(200, json.dumps({"ok": False,
@@ -2702,6 +2724,17 @@ class H(BaseHTTPRequestHandler):
                     self._send(200, json.dumps({"ok": False,
                                                 "error": "resync_km must be skip or count"}).encode(),
                                "application/json"); return
+                _unit_opts = {
+                    "fuel_unit": ("kml", "l100", "mpg"),
+                    "tyre_unit": ("psi", "bar", "kpa"),
+                    "dist_unit": ("km", "mi"),
+                    "temp_unit": ("c", "f"),
+                }
+                for uk, opts in _unit_opts.items():
+                    if uk in body and str(body[uk] or "").lower() not in opts:
+                        self._send(200, json.dumps({"ok": False,
+                                                    "error": f"{uk} must be one of {opts}"}).encode(),
+                                   "application/json"); return
                 cpath = os.path.join(_DATA, "creds.json")
                 try:
                     c = json.load(open(cpath))
@@ -2709,6 +2742,9 @@ class H(BaseHTTPRequestHandler):
                     c = {}
                 if "resync_km" in body:
                     c["resync_km"] = body["resync_km"]
+                for uk in _unit_opts:
+                    if uk in body:
+                        c[uk] = str(body[uk]).lower()
                 if "car_image" in body:                # URL to your own picture; "" clears it and
                     img = str(body["car_image"] or "").strip()   # falls back to CarLinko's render
                     if img and not (img.startswith("http://") or img.startswith("https://")
@@ -2725,8 +2761,10 @@ class H(BaseHTTPRequestHandler):
                 json.dump(c, open(cpath, "w"), indent=2)
                 try: os.chmod(cpath, 0o600)
                 except Exception: pass
+                _invalidate_summary()
                 self._send(200, json.dumps({"ok": True, "resync_km": c.get("resync_km", "skip"),
                                             "car_image": c.get("car_image", ""),
+                                            "units": _units(),
                                             "ignored": ignored}).encode(),
                            "application/json")
             except Exception as e:
