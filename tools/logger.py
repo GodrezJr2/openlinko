@@ -45,6 +45,10 @@ CREATE TABLE IF NOT EXISTS telemetry (
   online    INTEGER,               -- 1 if a fresh blob arrived
   raw       TEXT                   -- full blob hex (for back-decoding)
 );
+CREATE TABLE IF NOT EXISTS logger_state (
+  k TEXT PRIMARY KEY,              -- 'stream_seen', 'last_change_ts'
+  v TEXT
+);
 """
 
 # Glitch guard: the cloud occasionally emits a single-frame bogus reading, then the true value
@@ -160,6 +164,57 @@ def reload_config():
     WS_URL = f"ws://wss-cqr-{_C.get('region','sea')}.hzhjcl.com:4002/"
     if os.path.exists(_TOKEN_FILE):
         TOKEN = open(_TOKEN_FILE).read().strip() or TOKEN
+
+def poll_rest(conn, _retried=False, dedupe=False):
+    """Single telemetry read over HTTPS (TLS): GET /user/vehicle/state/{vehicleId}.
+    Returns the same hex blob as WS action:6 without sending the auth token over plaintext ws://.
+    When dedupe=True (used by manual /api/refresh), an unchanged blob does not insert a duplicate row."""
+    global TOKEN
+    import auth, requests
+    if not _retried:
+        reload_config()
+        conn.executescript(SCHEMA)
+    if not VEHICLE:
+        print("poll_rest: vehicle_id missing from creds.json")
+        return None
+    if auth.login_status() is not None:
+        print("poll_rest: skipped while login guard holds")
+        return None
+    url = f"{auth.api_base()}/user/vehicle/state/{VEHICLE}"
+    r = requests.get(url, headers=auth.headers_for({}, token=TOKEN), timeout=20).json()
+    code = str(r.get("code"))
+    if code != "0000":
+        if not _retried and code in ("9997", "40001", "40003", "401", "1001", "1002"):
+            print(f"REST token invalid ({code}); self-logging in...")
+            try:
+                TOKEN = auth.login()
+                return poll_rest(conn, _retried=True, dedupe=dedupe)
+            except Exception as e:
+                print("REST self-login FAILED:", e)
+                return None
+        print("REST poll error:", code, str(r.get("msg"))[:80])
+        return None
+    blob = r.get("data") if isinstance(r.get("data"), str) else None
+    ts = int(time.time())
+    dt = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+    if blob:
+        d = decode(blob)
+        _, prev_blob = _stream_latest_row(conn)
+        changed = (blob != prev_blob)
+        if dedupe and not changed:
+            print(f"{dt}  [HTTPS] battery={d.get('battery')}%  range={d.get('range_km')}km  "
+                  f"odo?={d.get('odo_guess')}  spd={d.get('speed')}  unl={d.get('unlocked')}  (unchanged)")
+            return d
+        _store_guarded(conn, ts, dt, d, blob)
+        if changed:
+            _set_lstate(conn, last_change_ts=ts)
+        print(f"{dt}  [HTTPS] battery={d.get('battery')}%  range={d.get('range_km')}km  "
+              f"odo?={d.get('odo_guess')}  spd={d.get('speed')}  unl={d.get('unlocked')}")
+        return d
+    conn.execute("INSERT OR REPLACE INTO telemetry VALUES (?,?,?,?,?,?,?,?)",
+                 (ts, dt, None, None, None, None, 0, None))
+    print(f"{dt}  [HTTPS] (no blob — car offline)")
+    return None
 
 def poll_once(conn, _retried=False):
     global TOKEN
@@ -279,26 +334,49 @@ def adaptive_loop(conn):
 # few seconds (the source of the WebSocketTimeouts and the stale gaps), open once and receive. New
 # data lands the instant the car reports -- bounded only by the car's own report cadence, which no
 # amount of polling can beat.
-HEARTBEAT       = 5   # action:0 keepalive cadence -- matches the app; keeps the push subscription alive
-STREAM_BACKSTOP = int(_C.get("stream_backstop") or 20)  # re-request action:6 this often, purely as a
-                                                        # safety net for a missed push (pushes do the work)
-TOUCH           = 30  # re-store the last frame at least this often so a parked car still reads
-                      # "live · <30s ago" even when nothing changes and nothing is pushed
-RECONNECT_WAIT  = 3   # first backoff before reopening a dropped socket; doubles per failure in a row
-RECONNECT_MAX   = 120 # cap for that backoff
-HEALTHY_SESSION = 120 # a socket that lived this long resets the backoff
-GUARD_POLL      = 5   # while the login guard holds: re-read its local state file this often
+HEARTBEAT            = 5    # action:0 keepalive cadence -- matches the app; keeps push alive
+STREAM_BACKSTOP      = int(_C.get("stream_backstop") or 20)        # active action:6 safety net
+STREAM_BACKSTOP_IDLE = int(_C.get("stream_backstop_idle") or 300)  # parked/unchanged (>10m) backstop
+STREAM_IDLE_AFTER    = int(_C.get("stream_idle_after") or 600)     # unchanged seconds before idle tier
+STREAM_CHECKPOINT    = int(_C.get("stream_checkpoint") or 3600)    # 1 hourly parked telemetry row
+HEARTBEAT_DB         = 30   # update the 1-row logger_state heartbeat this often (zero new rows)
+TOUCH                = STREAM_CHECKPOINT  # backwards-compat alias
+RECONNECT_WAIT       = 3    # first backoff before reopening a dropped socket; doubles per failure
+RECONNECT_MAX        = 120  # cap for that backoff
+HEALTHY_SESSION      = 120  # a socket that lived this long resets the backoff
+GUARD_POLL           = 5    # while the login guard holds: re-read its local state file this often
 
-def _store_blob(conn, blob):
+def _set_lstate(conn, **kv):
+    for k, v in kv.items():
+        if v is None:
+            conn.execute("DELETE FROM logger_state WHERE k=?", (k,))
+        else:
+            conn.execute("INSERT OR REPLACE INTO logger_state(k, v) VALUES (?, ?)", (k, str(v)))
+    conn.commit()
+
+def _stream_latest_row(conn):
+    row = conn.execute("SELECT ts, raw FROM telemetry WHERE online=1 AND raw IS NOT NULL "
+                       "ORDER BY ts DESC LIMIT 1").fetchone()
+    return (row[0], row[1]) if row else (0, None)
+
+def _store_blob(conn, blob, changed=True):
     ts = int(time.time()); dt = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
     d = decode(blob)
     _store_guarded(conn, ts, dt, d, blob)
-    conn.commit()
+    kv = {"stream_seen": ts}
+    if changed:
+        kv["last_change_ts"] = ts
+    _set_lstate(conn, **kv)
     return d
+
+def _stream_backstop_for(now, last_change_at):
+    """Adaptive action:6 safety net: 20 s when active, 300 s once unchanged > 10 min."""
+    return STREAM_BACKSTOP if (now - last_change_at) < STREAM_IDLE_AFTER else STREAM_BACKSTOP_IDLE
 
 def _stream_session(conn):
     """One connection's lifetime: login, prime a frame, then heartbeat + receive pushes until the
-    socket drops or errors (which bubbles up to stream_loop, which reconnects)."""
+    socket drops or errors (which bubbles up to stream_loop, which reconnects).
+    Deduplicates unchanged parked frames using the 1-row logger_state heartbeat + hourly checkpoints."""
     global TOKEN
     reload_config()
     ws = connect()
@@ -316,19 +394,28 @@ def _stream_session(conn):
         ws.send(json.dumps({"action": 6}))                 # prime: pull the current frame immediately
         ws.send(json.dumps({"action": 0, "data": {"sn": SN}}))
         ws.settimeout(2)
-        last_hb = last_req = last_store = time.time()
-        last_blob = None
+        last_ts, last_blob = _stream_latest_row(conn)
+        now0 = time.time()
+        last_hb = last_req = last_db_hb = now0
+        last_store = last_ts or 0.0
+        last_change_at = now0                              # stay at active backstop for first 10 min
+        _set_lstate(conn, stream_seen=int(now0))
         while True:
             now = time.time()
             if now - last_hb >= HEARTBEAT:
                 ws.send(json.dumps({"action": 0, "data": {"sn": SN}})); last_hb = now
-            if now - last_req >= STREAM_BACKSTOP:
+            bs = _stream_backstop_for(now, last_change_at)
+            if now - last_req >= bs:
                 ws.send(json.dumps({"action": 6})); last_req = now
+            if now - last_db_hb >= HEARTBEAT_DB:
+                _set_lstate(conn, stream_seen=int(now)); last_db_hb = now
+            if last_blob and now - last_store >= STREAM_CHECKPOINT:
+                _store_blob(conn, last_blob, changed=False)
+                last_store = last_db_hb = now
+                print(f"{time.strftime('%H:%M:%S')}  checkpoint")
             try:
                 msg = ws.recv()
             except websocket.WebSocketTimeoutException:
-                if last_blob and time.time() - last_store >= TOUCH:   # keep the freshness stamp live
-                    _store_blob(conn, last_blob); last_store = time.time()
                 continue
             try:
                 j = json.loads(msg)
@@ -336,12 +423,20 @@ def _stream_session(conn):
                 continue
             if j.get("action") == 6 and isinstance(j.get("data"), str):
                 blob = j["data"]
-                changed = blob != last_blob
-                if changed or time.time() - last_store >= TOUCH:
-                    d = _store_blob(conn, blob); last_store = time.time()
+                now = time.time()
+                changed = (blob != last_blob)
+                if changed:
+                    d = _store_blob(conn, blob, changed=True)
+                    last_store = last_db_hb = last_change_at = now
                     print(f"{time.strftime('%H:%M:%S')}  batt={d.get('battery')}%  "
-                          f"range={d.get('range_km')}km  odo?={d.get('odo_guess')}  "
-                          f"{'push' if changed else 'touch'}")
+                          f"range={d.get('range_km')}km  odo?={d.get('odo_guess')}  push")
+                elif now - last_store >= STREAM_CHECKPOINT:
+                    d = _store_blob(conn, blob, changed=False)
+                    last_store = last_db_hb = now
+                    print(f"{time.strftime('%H:%M:%S')}  batt={d.get('battery')}%  "
+                          f"range={d.get('range_km')}km  odo?={d.get('odo_guess')}  checkpoint")
+                elif now - last_db_hb >= HEARTBEAT_DB:
+                    _set_lstate(conn, stream_seen=int(now)); last_db_hb = now
                 last_blob = blob
     finally:
         try: ws.close()
@@ -900,6 +995,7 @@ def main():
     ap.add_argument("--loop", type=int, default=0, help="fixed seconds between polls; 0 = single")
     ap.add_argument("--adaptive", action="store_true", help="fast when awake, slow when parked")
     ap.add_argument("--stream", action="store_true", help="persistent WS socket, push-driven (recommended)")
+    ap.add_argument("--rest", action="store_true", help="poll over HTTPS REST (/user/vehicle/state) instead of plaintext WS")
     args = ap.parse_args()
     conn = sqlite3.connect(DB, timeout=15)
     try:                                   # WAL: the dashboard can read while this keeps writing
@@ -913,17 +1009,18 @@ def main():
     elif not LOC_ON:
         try: _loc_purge(conn)                 # location off: an old history still ages out
         except sqlite3.Error: pass
+    poller = poll_rest if args.rest else poll_once
     if args.stream:
         stream_loop(conn)
     elif args.adaptive:
         adaptive_loop(conn)
     elif args.loop <= 0:
-        poll_once(conn); conn.commit()
+        poller(conn); conn.commit()
     else:
-        print(f"logging every {args.loop}s to {os.path.abspath(DB)}  (Ctrl-C to stop)")
+        print(f"logging every {args.loop}s to {os.path.abspath(DB)}  ({'HTTPS REST' if args.rest else 'WS'}, Ctrl-C to stop)")
         while True:
             try:
-                poll_once(conn); conn.commit()
+                poller(conn); conn.commit()
             except Exception as e:
                 print("poll error:", repr(e))
             time.sleep(args.loop)
