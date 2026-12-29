@@ -354,23 +354,37 @@ def _user_id():
 def _control_data(opcode, extra=b""):
     """74xx actuation commands must be AES-encrypted: the T-Box firmware (>= 2.3.1_051A01R, ~Nov
     2026) rejects plain 74xxyy with a bare '__7404'. Init commands (2301/24/77) stay plain.
-    Encryption (reversed from app 1.14.10) lives in carlinko_crypto; it embeds VIN + userId.
+    Encryption (reversed from app 1.14.10) lives in carlinko_crypto; a 74xx frame embeds VIN +
+    userId, a `7801` frame does not (see below).
 
     Applies to every model: verified on the Jaecoo J5 (051A01R) and, byte for byte against the
     app's own frames, on a Chery Tiggo 7 CSH PHEV (050F01R, #18). The app 1.14.10 encrypts for all
     cars, and plain frames get '__7404' on both firmwares. send_control() still falls back to
-    plain if a car rejects the encrypted frame, for any firmware that was never updated. The `7801`
-    authorisation-time frame is encrypted the same way, with its time field as `extra`
-    (see _auth_time_frame)."""
+    plain if a car rejects the encrypted frame, for any firmware that was never updated.
+
+    The `7801` authorisation-time frame is encrypted the same way, with its time field as `extra`
+    (see _auth_time_frame), but -- unlike a 74xx actuation -- carries no VIN or userId: confirmed by
+    decompiling app 1.15.0 (arm64-v8a) with Blutter, whose `SendVehicleControlDataUtils
+    .assembledSendData`/`sendAssembledCmd` build the 7801 plaintext as just `7801` + `extra`. A
+    frame that includes VIN/userId for `7801` is malformed from the T-Box's point of view and gets
+    rejected (its reply's 3rd byte comes back `01` instead of `00`, so `_auth_time_accepted()` never
+    sees acceptance and the refused 74xx command is never resent) -- hence `include_identity=False`
+    below."""
     if not opcode.lower().startswith(("74", "7801")):
         return opcode
+    is_auth_time = opcode.lower().startswith("7801")
     v = _creds().get("vehicle") or {}
     vin = (v.get("vin") or VEHICLE.get("vin") or "")
     try:
         import carlinko_crypto
-        uid = _user_id()
-        if vin and vin != "—" and uid:
-            return carlinko_crypto.build_control_payload(opcode, vin, uid, extra=extra)
+        if is_auth_time:
+            if vin and vin != "—":
+                return carlinko_crypto.build_control_payload(opcode, vin, _user_id(), extra=extra,
+                                                               include_identity=False)
+        else:
+            uid = _user_id()
+            if vin and vin != "—" and uid:
+                return carlinko_crypto.build_control_payload(opcode, vin, uid, extra=extra)
     except Exception as e:
         import sys; print("control encrypt failed:", e, file=sys.stderr)
     return opcode   # fall back to plain (fails visibly with __7404) rather than crash
