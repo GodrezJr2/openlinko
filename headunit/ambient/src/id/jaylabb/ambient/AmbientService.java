@@ -285,6 +285,45 @@ public class AmbientService extends Service {
         });
     }
 
+    /** Ten 70 ms red blinks on green. Seeing all ten = the lamp shows every write; fewer = it only looks now and then. */
+    void probeBlink() {
+        startEffect(null);
+        post(car -> {
+            log(this, "TES KEDIP: 10 kedip merah di atas hijau");
+            car.write(Amb.set(Amb.SET_COLOR, 1, 0));
+            Thread.sleep(2000);
+            for (int i = 0; i < 10; i++) {
+                car.write(Amb.set(Amb.SET_COLOR, 3, 0));
+                Thread.sleep(70);
+                car.write(Amb.set(Amb.SET_COLOR, 1, 0));
+                Thread.sleep(1130);              // not a multiple of the 400 ms feedback beat, so the phase drifts
+            }
+            ctx.cur = 1;
+            log(this, "TES KEDIP selesai: berapa kedip yang kelihatan?");
+        });
+    }
+
+    /** The same 20 neighbours three times, slower each time: which one looks smooth? */
+    void probePace() {
+        startEffect(null);
+        post(car -> {
+            int[] pace = {60, 200, 420};
+            for (int n = 0; n < pace.length; n++) {
+                car.write(Amb.set(Amb.SET_COLOR, Amb.ringAt(0), 0));
+                Thread.sleep(2000);
+                log(this, "TES MULUS putaran " + (n + 1) + ": " + pace[n] + " ms per warna");
+                for (int i = 1; i <= 20; i++) {
+                    long t = SystemClock.elapsedRealtime();
+                    car.write(Amb.set(Amb.SET_COLOR, Amb.ringAt(i), 0));
+                    Thread.sleep(Math.max(0, pace[n] - (SystemClock.elapsedRealtime() - t)));
+                }
+                Thread.sleep(1000);
+            }
+            ctx.cur = Amb.ringAt(20);
+            log(this, "TES MULUS selesai: putaran mana yang paling halus?");
+        });
+    }
+
     /** Walk 12 ring steps at 200/100/50/0 ms, reading the colour feedback after every write, then come back. */
     void probeRate() {
         startEffect(null);

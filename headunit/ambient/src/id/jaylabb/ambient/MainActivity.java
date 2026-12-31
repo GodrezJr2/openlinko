@@ -130,7 +130,8 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setBackgroundColor(BG);
         root.setPadding(dp(20), dp(10), dp(20), dp(10));
-        LinearLayout left = column(root, 1.25f), right = column(root, 1f);
+        boolean wide = dm.widthPixels > dm.heightPixels;       // the J5 screen is portrait: one column there
+        LinearLayout left = column(root, 1.25f), right = wide ? column(root, 1f) : left;
 
         // ---- header + status
         String ver = "";
@@ -191,8 +192,8 @@ public class MainActivity extends Activity {
         pal.addView(text("Kecepatan transisi", 13, MUT, false));
         AmbientService s0 = svc();
         int trans = s0 == null ? AmbientService.prefs(this).getInt("trans", 90) : s0.trans();
-        pal.addView(slider(370, 400 - trans, new OnSlide() {
-            @Override public void onProgressChanged(SeekBar s, int p, boolean u) { if (u && svc() != null) svc().setTrans(400 - p); }
+        pal.addView(slider(770, 800 - trans, new OnSlide() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean u) { if (u && svc() != null) svc().setTrans(800 - p); }
         }));
 
         // ---- brightness
@@ -243,7 +244,9 @@ public class MainActivity extends Activity {
         ef.addView(row(button("Stop efek", v -> { if (svc() != null) svc().startEffect(null); refresh(); })));
 
         // ---- probes (right column)
-        LinearLayout pr = card(right, "Tes 1 · Seberapa mulus", "Mobil parkir. Lihat lampunya sambil tes jalan.");
+        LinearLayout pr = card(right, "Tes · Seberapa mulus", "Mobil parkir. Lihat lampunya, bukan layar. Hasilnya bilang ke Claude.");
+        pr.addView(row(button("Tes kedip: hitung kedip merah", v -> { if (svc() != null) svc().probeBlink(); }),
+                button("Tes mulus: 3 putaran", v -> { if (svc() != null) svc().probePace(); })));
         pr.addView(row(button("Ukur latensi", v -> { if (svc() != null) svc().probeLatency(); }),
                 button("Tes kecepatan langkah", v -> { if (svc() != null) svc().probeRate(); })));
 
