@@ -90,9 +90,41 @@ Known oddities in the decode (see #11):
 - Steering-wheel heat appears twice in the jump table ("left"/"right", indices 24–25 and 36–37) with
   the **same** opcode — likely one physical heater listed twice, not yet confirmed.
 - Jump-table gaps: indices 28–35 are empty stubs that send nothing; 38–45 and 94 are absent.
-- `7801` is a separate sub-permission family, not a `74xx` actuation.
+- `7801` is not a `74xx` actuation: it is the **authorisation-time handshake** for a shared
+  (non-owner) account, see below.
 - Indices 98–99 reuse the lock/unlock opcodes via the BLE-key path (Bluetooth proximity — not
   implemented here; this dashboard is cloud-only).
+
+## `7801` — the authorisation-time handshake (0x44 on a shared account)
+An account the owner shared the car with (CarLinko "sub-permission") has an authorisation window,
+`beginTime` / `endTime` on the `/user/vehicle` object (`"YYYY-MM-DD HH:MM:SS"`, UTC). The T-Box answers
+every `74xx` with `…44` until the app has told it how long that window still has to run. Captured from
+the real app (1.14.10, patched, emulator, 2026-12-22):
+
+    A/C on   741001…  → 74100144     refused, nothing actuated
+    7801…             → 780100       time accepted
+    A/C on   741001…  → 74100100     done (the same command, sent again)
+
+`7801` is encrypted exactly like a `74xx` frame (AES-128-ECB, key `A0F47CB6677BE6A3` + the 8 random
+bytes, `66` + random + ciphertext), zero-padded to a 16-byte multiple. There are two plaintexts:
+
+    7801 | VIN 00 | ownerId 00 | userId 00 | 00 | seconds left (4 bytes, big-endian)   first tries
+    7801 | VIN | userId | 00 | seconds left (4 bytes, big-endian)                      later tries
+
+The ids are ASCII and `ownerId` comes from `/user/vehicle`; seconds left is `endTime` (UTC) minus now.
+The second form is what 1.14.10 was captured sending: `build_control_payload()` reproduced that
+ciphertext byte for byte when checked by hand (it carries a real VIN and user id, so it is not in the
+repo). The first is from app 1.15.0 (`assembledSendData()`, `0x896ab4`-`0x896b48`, chosen while
+`subAuthResendCount <= 1`). Its separators print as `""` in Blutter output but are NUL bytes: confirmed
+on a Tiggo 7 on 2026-12-29, which answered the second form, and the first without the NULs, with
+`780101…` / `780102…`, and the first with them with `7801000010E4`. The app accepts any reply starting
+`780100` (`getSubPermissionResult()`).
+
+`server.send_control()` does the same on a 0x44 (`_resend_after_auth_time`): it sends `7801`
+(owner form, then the older one), and on `780100…` sends the refused command once more. If the car reports no usable `endTime`, or answers
+anything but `780100`, the 0x44 stands. It runs before the #26 re-login, which on a shared account
+signs the phone app out. The handshake is confirmed on a live
+car; the resend after it is not yet, from this branch.
 
 ## To finish the map
 Fire each button at an **awake** car via the dashboard Control tab (it inits `77` first, then
