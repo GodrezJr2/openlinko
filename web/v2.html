@@ -947,6 +947,8 @@ MOTION: one ease token, 140/220/320ms, transform and opacity only, prefers-reduc
   <div class="pbody" id="pgLocBody"></div></div>
 <div class="page" id="pgFlex" data-k="flex"><div class="phead"><button class="pback" data-close aria-label="Back"><svg viewBox="0 0 12 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 1L2 10l8 9"/></svg></button><h2>Share card</h2></div>
   <div class="pbody" id="pgFlexBody"></div></div>
+<div class="page" id="pgPrice" data-k="price"><div class="phead"><button class="pback" data-close aria-label="Back"><svg viewBox="0 0 12 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 1L2 10l8 9"/></svg></button><h2>Charging prices</h2></div>
+  <div class="pbody" id="pgPriceBody"></div></div>
 <div class="page" id="pgPlan" data-k="plan"><div class="phead"><button class="pback" data-close aria-label="Back"><svg viewBox="0 0 12 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 1L2 10l8 9"/></svg></button><h2>Charge calculator</h2></div>
   <div class="pbody" id="pgPlanBody"></div></div>
 <div class="page" id="pgCarRep" data-k="carrep"><div class="phead"><button class="pback" data-close aria-label="Back"><svg viewBox="0 0 12 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 1L2 10l8 9"/></svg></button><h2>Report my car</h2></div>
@@ -2236,9 +2238,10 @@ function renderChg(){
   }
   const hist = (c.history || []).map(x =>
     '<div class="hrow2"><span>' + x.dt + '</span><span><b class="num">' + x.kwh + ' kWh</b> · ' +
-    x.dur_min + ' min · ' + cur + Number(x.cost).toLocaleString() + '</span></div>').join('');
+    (x.mode ? x.mode.toUpperCase() + ' · ' : '') + x.dur_min + ' min · ' + cur + Number(x.cost).toLocaleString() + '</span></div>').join('');
   const calc = '<div class="rowcard" style="margin-top:var(--s3)">' +
-    row('plug', 'Charge calculator', 'Cost to a target %', '', 'plan') + '</div>';
+    row('plug', 'Charge calculator', 'Cost to a target %', '', 'plan') +
+    row('gauge', 'Charging prices', 'AC and DC per kWh', '', 'price') + '</div>';
   el.innerHTML = top + calc + curveHtml +
     sech('This month') +
     '<div class="panel"><div class="stats" style="border-top:0;padding-top:0;margin-top:0">' +
@@ -2249,6 +2252,7 @@ function renderChg(){
     sech('History') +
     '<div class="panel">' + (hist || '<div class="plbl">No sessions logged yet</div>') + '</div>';
   el.querySelector('[data-page="plan"]').onclick = () => openPage('plan');
+  el.querySelector('[data-page="price"]').onclick = () => openPage('price');
   if(s) drawChgCurve(s);
 }
 
@@ -2291,6 +2295,11 @@ function money(n){
   const c = S.currency || {};
   return (c.symbol || '') + Math.round(n).toLocaleString(c.locale || undefined);
 }
+// a price per kWh keeps its decimals (Rp1.444,7), a total does not
+function perKwh(n){
+  const c = S.currency || {};
+  return (c.symbol || '') + Number(n).toLocaleString(c.locale || undefined, {maximumFractionDigits: 2}) + '/kWh';
+}
 function calStat(v, u){ return '<div><b class="num">' + v + '</b><span>' + u + '</span></div>'; }
 function calDay(x, cy, cm){
   const when = new Date(cy, cm - 1, x.d).toLocaleDateString('en-GB',
@@ -2307,7 +2316,9 @@ function calDay(x, cy, cm){
   });
   (x.charges || []).forEach(c => {
     h += '<div class="row"><span class="rl">Charged ' + c.at + ' · +' + c.kwh + ' kWh<small>' +
-      c.soc0 + '% → ' + c.soc1 + '% · ' + c.min + ' min · avg ' + c.avg_kw + ' kW</small></span>' +
+      c.soc0 + '% → ' + c.soc1 + '% · ' + c.min + ' min · avg ' + c.avg_kw + ' kW' +
+      (c.mode ? '<br>' + c.mode.toUpperCase() + ' · ' + c.kwh_billed + ' kWh at the meter × ' + perKwh(c.rate) : '') +
+      '</small></span>' +
       '<span class="rv">' + money(c.cost) + '</span></div>';
   });
   if(!(x.trips || []).length && !(x.charges || []).length)
@@ -2562,9 +2573,37 @@ function renderFlex(){
 // Same model as v1's planner, but DC efficiency follows the server's receipt-calibrated curve
 // (chg_eff in tools/server.py: 0.91 up to 85%, 0.855 from 95%). AC is the onboard-charger guess.
 const CP = {target: 80, mode: 'DC'};
+// Prices live on the server (Charging prices page). Typing one here is a what-if until you leave.
+let cpTry = {};
 function cpPrices(){
-  let p = {}; try{ p = JSON.parse(localStorage.getItem('cpPrice') || '{}'); }catch(e){}
-  return {DC: p.DC != null ? p.DC : (S.tariff || 2540), AC: p.AC != null ? p.AC : 1445};
+  const dc = S.tariff != null ? S.tariff : 2540, ac = S.tariff_ac != null ? S.tariff_ac : dc;
+  return {DC: cpTry.DC != null ? cpTry.DC : dc, AC: cpTry.AC != null ? cpTry.AC : ac};
+}
+// ---- charging prices: one AC and one DC price, saved on the server for every cost it shows ----
+function renderPrice(){
+  const el = $('pgPriceBody'), sym = huEsc((S.currency && S.currency.symbol) || '');
+  const field = (id, label, v, first) => '<div class="cpcost"' +
+    (first ? ' style="margin-top:0;padding-top:0;border-top:0"' : '') + '><span class="rl">' + label + '</span><label>' + sym +
+    ' <input id="' + id + '" type="number" inputmode="decimal" min="0" step="any" value="' + v +
+    '" aria-label="' + label + ' price per kWh"> / kWh</label></div>';
+  const p = {DC: S.tariff != null ? S.tariff : 2540};
+  p.AC = S.tariff_ac != null ? S.tariff_ac : p.DC;
+  el.innerHTML = '<div class="panel">' + field('prAC', 'AC · home', p.AC, true) + field('prDC', 'DC · fast charging', p.DC) +
+    '<div class="huip"><button class="hubtn2" id="prSave">Save</button></div></div>' +
+    '<div class="note">The car reports which connector was used, so each session gets its own price. ' +
+    'Saving also recalculates past sessions.</div>';
+  $('prSave').onclick = async () => {
+    const ac = $('prAC').value, dc = $('prDC').value;
+    if(ac === '' || dc === '' || !(+ac >= 0) || !(+dc >= 0)){ toast('Fill in both prices'); return; }
+    $('prSave').disabled = true;
+    try{
+      const d = await api('api/config', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({tariff: +dc, tariff_ac: +ac})});
+      toast(d.ok ? 'Prices saved' : (d.error || 'Could not save'));
+      if(d.ok){ cpTry = {}; await load(); }
+    }catch(e){ toast('Could not reach the server'); }
+    if($('prSave')) $('prSave').disabled = false;
+  };
 }
 function cpEff(mode, end){
   if(mode === 'AC') return 0.88;
@@ -2574,6 +2613,7 @@ function cpEff(mode, end){
 }
 function renderPlan(){
   const el = $('pgPlanBody');
+  cpTry = {};
   const now = S.battery != null ? S.battery : 0;
   CP.target = Math.max(now, CP.target);
   el.innerHTML =
@@ -2599,8 +2639,7 @@ function renderPlan(){
   el.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { CP.target = Math.max(now, +b.dataset.t); cpUpdate(); });
   el.querySelectorAll('[data-m]').forEach(b => b.onclick = () => { CP.mode = b.dataset.m; cpUpdate(); });
   $('cpP').oninput = ev => {
-    const p = cpPrices(); p[CP.mode] = +ev.target.value || 0;
-    try{ localStorage.setItem('cpPrice', JSON.stringify(p)); }catch(e){}
+    cpTry[CP.mode] = +ev.target.value || 0;
     cpUpdate(true);
   };
   cpUpdate();
@@ -2614,9 +2653,9 @@ function cpUpdate(fromPrice){
   const eff = cpEff(CP.mode, t);
   const into = (t - now) / 100 * cap, buy = into / eff;
   const price = cpPrices()[CP.mode];
-  // DC time from your own logged sessions (median avg kW); AC has no logged rate to lean on
-  const kws = ((S.charging && S.charging.history) || []).map(x => x.avg_kw).filter(v => v > 0).sort((a, b) => a - b);
-  const kw = CP.mode === 'DC' && kws.length ? kws[kws.length >> 1] : null;
+  // time from your own logged sessions on the same connector (median avg kW)
+  const kws = ((S.charging && S.charging.history) || []).filter(x => x.mode === CP.mode.toLowerCase()).map(x => x.avg_kw).filter(v => v > 0).sort((a, b) => a - b);
+  const kw = kws.length ? kws[kws.length >> 1] : null;
   const pct = now >= 100 ? 100 : (t - now) / (100 - now) * 100;
   $('cpR').value = t;
   $('cpR').style.background = 'linear-gradient(90deg,var(--acc) ' + pct + '%,var(--card-2) ' + pct + '%)';
@@ -2633,8 +2672,8 @@ function cpUpdate(fromPrice){
     ? 'DC loss rises when you charge past 85% (taper and cell balancing), so the meter reads about ' +
       Math.round((1 / eff - 1) * 100) + '% more than goes into the pack. Calibrated to real PLN Mobile receipts.' +
       (kw ? ' Time uses your median logged DC rate, ' + kw + ' kW, and stretches near 100%.' : '')
-    : 'AC assumes about 12% onboard-charger loss. Set your home tariff above; it is kept on this device.' +
-      ' No time estimate: the car does not report your wallbox rate.';
+    : 'AC assumes about 12% onboard-charger loss. A price typed here is only for this estimate; save yours under Charging prices.' +
+      (kw ? ' Time uses your median logged AC rate, ' + kw + ' kW.' : ' No time estimate until an AC charge is logged.');
 }
 
 // ---- account tab ----
@@ -2657,6 +2696,7 @@ function renderAcct(){
   const linkRows = [
     {ic: 'gauge',  t: 'Classic dashboard', s: 'Trips, SPKLU planner, full stats', fn: () => location.href = 'index.html'},
     {ic: 'plug',   t: 'Charge calculator', s: 'Cost and kWh to any target %',     fn: () => openPage('plan')},
+    {ic: 'gauge',  t: 'Charging prices',   s: 'Your AC and DC price per kWh',      fn: () => openPage('price')},
     {ic: 'chart',  t: 'Share card',        s: 'Month stats as a shareable card',  fn: () => openPage('flex')},
     {ic: 'ac',     t: 'Head unit add-ons', s: 'Climate Gesture: fan and temp by swipe', fn: () => openPage('hu')},
     {ic: 'camera', t: 'Update car photo',  s: 'Re-fetch the render from CarLinko', fn: async () => {
@@ -3063,7 +3103,7 @@ const PAGES = {ac: ['pgAc', renderAc], doors: ['pgDoors', renderDoors],
                tyres: ['pgTyres', renderTyres], energy: ['pgEnergy', renderEnergy],
                batt: ['pgBatt', renderBatt], chg: ['pgChg', renderChg],
                dist: ['pgDist', renderDist], flex: ['pgFlex', renderFlex], loc: ['pgLoc', renderLoc],
-               plan: ['pgPlan', renderPlan], hu: ['pgHu', renderHu],
+               plan: ['pgPlan', renderPlan], price: ['pgPrice', renderPrice], hu: ['pgHu', renderHu],
                carrep: ['pgCarRep', renderCarRep]};
 let openKey = null;
 

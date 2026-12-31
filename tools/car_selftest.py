@@ -5,12 +5,14 @@
 
 #28  tyre scale from a chained formula ("data * 0.01777 * 100"), and old creds that saved 0.01777
 #29  a car that reports charging with 0 kW in b62-63 (Chery Q) keeps the SoC-derived rate
+AC and DC charging prices, picked by the connector the car reported
 """
 import atexit
 import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 _TMP = tempfile.TemporaryDirectory()
 atexit.register(_TMP.cleanup)
@@ -69,6 +71,37 @@ class ChargingPower(unittest.TestCase):
         c = self.base(rate=6.8)
         server.apply_car_charging(c, {"charge_mode": 1, "charge_state": 1, "charge_power": 2.3})
         self.assertEqual((c["rate_kw"], c["rate_source"]), (2.3, "car"))
+
+
+class ChargingPrices(unittest.TestCase):
+    """AC and DC sessions are priced apart, by the connector the car reported."""
+    def session(self, mode, kwh=22.0, avg=2.2):
+        s = {"start": 100, "end": 200, "soc0": 40, "soc1": 80, "kwh": kwh, "avg": avg}
+        data = [(t, "", {"charge_mode": mode}) for t in (100, 150, 200)]
+        return server.price_sessions([s], data)[0]
+
+    def test_defaults(self):
+        self.assertEqual(server.tariffs({}), {"dc": 2540, "ac": 1444.7})
+        self.assertEqual(server.tariffs({"tariff": 1700}), {"dc": 1700, "ac": 1700})   # one price, as before
+        self.assertEqual(server.tariffs({"tariff": 2600, "tariff_ac": 0}), {"dc": 2600, "ac": 0})
+
+    def test_connector_sets_the_price(self):
+        with patch.dict(server.TARIFF, {"dc": 2540, "ac": 1444.7}):
+            ac, dc = self.session(1), self.session(16, avg=50)
+            self.assertEqual((ac["mode"], dc["mode"]), ("ac", "dc"))
+            self.assertAlmostEqual(ac["cost"], 22 / 0.88 * 1444.7)
+            self.assertAlmostEqual(dc["cost"], 22 / 0.91 * 2540)
+
+    def test_no_connector_falls_back_to_speed(self):
+        self.assertEqual(self.session(None, avg=2.2)["mode"], "ac")
+        self.assertEqual(self.session(0, avg=50)["mode"], "dc")
+
+    def test_cost_per_km_follows_the_mix(self):
+        with patch.dict(server.TARIFF, {"dc": 2540, "ac": 1444.7}):
+            km = lambda share: server.insights({"energy": {"consumption": 13.0},
+                                                "charging": {"ac_share": share}})["rp_per_km"]
+            self.assertEqual(km(None), round(13 * 25.40 / 0.89))
+            self.assertEqual(km(1.0), round(13 * 14.447 / 0.88))
 
 
 class KnownCars(unittest.TestCase):

@@ -638,7 +638,6 @@ CAP_SOURCE = ("creds" if _CC.get("battery_kwh") else
               "known" if KNOWN.get("battery_kwh") else "guess")
 WLTP_KWH_100 = float(_CC.get("wltp_kwh_100") or KNOWN.get("wltp_kwh_100") or 14.8)  # "optimal" baseline
 WLTP_KNOWN = bool(_CC.get("wltp_kwh_100") or KNOWN.get("wltp_kwh_100"))
-TARIFF_IDR_CFG = _CC.get("tariff_idr") or _CC.get("tariff")   # local all-in tariff/kWh override (optional)
 # --- currency + tyre-unit (open to non-Indonesia cars; default to the J5/IDR values this was calibrated on) ---
 _CUR       = _CC.get("currency") or {}
 CUR_SYMBOL = _CUR.get("symbol") or "Rp"                # display symbol, e.g. "R" (ZAR), "$", "€"
@@ -742,9 +741,28 @@ MAX_CHG_KW = 150        # no charge on this platform exceeds ~68 kW DC. A single
                         # dark mid-charge and dumped the whole SoC gain in one frame on reconnect
                         # (same failure as ODO_RESYNC_KM for driving). Its timespan is a measurement
                         # artifact, so avg/peak kW from it are fiction -> drop the session.
-_TARIFF = float(TARIFF_IDR_CFG or 2540)   # all-in DC tariff/kWh, in CUR_CODE (IDR default: Rp2.467 + 3% tax; service Rp0)
-TARIFF_IDR = int(_TARIFF) if _TARIFF == int(_TARIFF) else _TARIFF  # keep cents for decimal currencies (e.g. ZAR 3.10)
+DC_IDR = 2540           # all-in SPKLU price/kWh (Rp2.467 + 3% tax; service Rp0)
+AC_IDR = 1444.7         # PLN home price/kWh, non-subsidised 900-2200 VA, no night discount
+
+def _price(v):
+    v = float(v)
+    return int(v) if v == int(v) else v                # keep cents for decimal currencies (ZAR 3.10)
+
+def tariffs(c):
+    """{"dc", "ac"} price per metered kWh, in CUR_CODE. `tariff` is the DC price and, until
+    `tariff_ac` is set, the AC price too: before the split it was the one price for everything.
+    Only the untouched Indonesian default differs, because Rp2.540 is an SPKLU price, not a home one."""
+    old = [c.get(k) for k in ("tariff_idr", "tariff") if c.get(k) not in (None, "")]
+    dc = _price(old[0] if old else DC_IDR)
+    ac = c.get("tariff_ac")
+    if ac in (None, ""):
+        ac = AC_IDR if CUR_CODE == "IDR" and dc == DC_IDR else dc
+    return {"dc": dc, "ac": _price(ac)}
+
+TARIFF = tariffs(_CC)   # /api/config updates this in place, so a new price needs no restart
 CHG_EFF_AVG = 0.89      # blended DC charge efficiency for the per-km cost insight
+CHG_EFF_AC = 0.88       # onboard-charger guess, same as the charge calculator; no AC meter reading yet
+AC_MAX_KW = 12          # only for cars that never report a connector: slower than this = AC
 
 def chg_eff(soc_end):
     """DC charge efficiency = stored SoC kWh / delivered (metered) kWh. Drops when topping to
@@ -754,6 +772,20 @@ def chg_eff(soc_end):
     if soc_end >= 95: return 0.855
     if soc_end <= 85: return 0.91
     return 0.91 + (0.855 - 0.91) * (soc_end - 85) / 10.0
+def price_sessions(sess, data):
+    """Tag each session with its connector (b56: 1 = AC, 16 = DC) and what it cost at the meter."""
+    import bisect
+    ts = [f[0] for f in data]
+    for s in sess:
+        seen = [data[k][2].get("charge_mode")
+                for k in range(bisect.bisect_left(ts, s["start"]), bisect.bisect_right(ts, s["end"]))]
+        ac, dc = seen.count(1), seen.count(16)
+        s["mode"] = ("ac" if ac > dc else "dc") if ac or dc else ("ac" if s["avg"] < AC_MAX_KW else "dc")
+        s["billed"] = s["kwh"] / (CHG_EFF_AC if s["mode"] == "ac" else chg_eff(s["soc1"]))
+        s["rate"] = TARIFF[s["mode"]]
+        s["cost"] = s["billed"] * s["rate"]
+    return sess
+
 TRIP_GAP = 180          # parked >3 min => a trip ends (merges short red-light stops)
 OUTING_GAP = 1200       # month_history folds trips parked <20 min apart into one outing
 MAX_PAIR_GAP = 1800     # >30 min between two logged frames = a hole in the log (service down, car
@@ -1024,8 +1056,8 @@ def session_detail(s):
             "dur_min": round((s["end"] - s["start"]) / 60), "kwh": round(s["kwh"], 2),
             "soc0": s["soc0"], "soc1": s["soc1"], "avg_kw": round(s["avg"], 1),
             "peak_kw": round(s["peak"], 1) if s["peak"] else None,
-            "kwh_billed": round(s["kwh"] / chg_eff(s["soc1"]), 1),  # metered (what you pay for)
-            "cost": round(s["kwh"] / chg_eff(s["soc1"]) * TARIFF_IDR), "series": series}
+            "kwh_billed": round(s["billed"], 1),       # metered (what you pay for)
+            "mode": s["mode"], "rate": s["rate"], "cost": _m(s["cost"]), "series": series}
 
 def analyze(data, trips, kwh_day):
     """Energy/efficiency from SoC%+odometer; charging sessions from parked SoC-rise.
@@ -1052,7 +1084,11 @@ def analyze(data, trips, kwh_day):
     used_week = sum(v for k, v in kwh_day.items()
                     if time.strftime("%Y-W%W", time.strptime(k, "%Y-%m-%d")) == week)
     now = time.time()
-    sess = build_sessions(fr, now)
+    sess = price_sessions(build_sessions(fr, now), data)
+    recent = [s for s in sess if now - s["start"] <= 90 * 86400] or sess
+    kwh_recent = sum(s["kwh"] for s in recent)
+    out["charging"]["ac_share"] = (round(sum(s["kwh"] for s in recent if s["mode"] == "ac") / kwh_recent, 3)
+                                   if kwh_recent else None)   # last 90 days, for the cost per km
     for s in sess:
         if time.strftime("%Y-W%W", time.localtime(s["start"])) == week:
             out["charging"]["week"] += 1; out["charging"]["week_kwh"] += s["kwh"]
@@ -1060,28 +1096,29 @@ def analyze(data, trips, kwh_day):
             out["charging"]["month"] += 1; out["charging"]["month_kwh"] += s["kwh"]
     out["charging"]["week_kwh"] = round(out["charging"]["week_kwh"], 1)
     out["charging"]["month_kwh"] = round(out["charging"]["month_kwh"], 1)
-    out["charging"]["month_cost"] = round(sum(
-        s["kwh"] / chg_eff(s["soc1"]) * TARIFF_IDR for s in sess
+    out["charging"]["month_cost"] = _m(sum(
+        s["cost"] for s in sess
         if time.strftime("%Y-%m", time.localtime(s["start"])) == month))
     out["charging"]["history"] = [                     # recent finished/ongoing sessions, newest first
         {"dt": time.strftime("%d %b %H:%M", time.localtime(s["start"])),
-         "kwh": round(s["kwh"], 1), "kwh_billed": round(s["kwh"] / chg_eff(s["soc1"]), 1),
+         "kwh": round(s["kwh"], 1), "kwh_billed": round(s["billed"], 1),
+         "mode": s["mode"], "rate": s["rate"],
          "dur_min": round((s["end"] - s["start"]) / 60),
          "avg_kw": round(s["avg"], 1), "soc0": s["soc0"], "soc1": s["soc1"],
-         "cost": round(s["kwh"] / chg_eff(s["soc1"]) * TARIFF_IDR)}
+         "cost": _m(s["cost"])}
         for s in sess[::-1][:6] if s["kwh"] > 0.3]
     total_dsoc = sum(max(0, s["soc1"] - s["soc0"]) for s in sess)
     out["health"] = {
         "usable_kwh": CAP_KWH,                          # design usable; verified vs receipts (no SoH byte exists)
         "cycles": round(total_dsoc / 100.0, 1),         # equivalent full cycles seen since logging
-        "charged_kwh": round(sum(s["kwh"] / chg_eff(s["soc1"]) for s in sess), 1),  # delivered, lifetime-logged
-        "avg_eff": round(sum(chg_eff(s["soc1"]) for s in sess) / len(sess) * 100) if sess else None,
+        "charged_kwh": round(sum(s["billed"] for s in sess), 1),  # delivered, lifetime-logged
+        "avg_eff": round(sum(s["kwh"] / s["billed"] for s in sess) / len(sess) * 100) if sess else None,
         "sessions": len(sess)}
     out["health"]["pack"] = pack_health(data, sess)
     out["lifetime"] = {                                # running totals since logging began
         "kwh_in": round(sum(s["kwh"] for s in sess), 1),                          # into the pack
-        "kwh_billed": round(sum(s["kwh"] / chg_eff(s["soc1"]) for s in sess), 1), # metered (paid for)
-        "cost": round(sum(s["kwh"] / chg_eff(s["soc1"]) * TARIFF_IDR for s in sess)),
+        "kwh_billed": round(sum(s["billed"] for s in sess), 1), # metered (paid for)
+        "cost": _m(sum(s["cost"] for s in sess)),
         "km": (fr[-1][2] - fr[0][2]) if len(fr) >= 2 else 0,                      # odometer span
         "since": time.strftime("%d %b", time.localtime(fr[0][0])) if fr else None}
     # A 100% charge is what re-anchors an LFP BMS: the discharge curve is so flat that the gauge
@@ -1237,7 +1274,9 @@ def insights(out):
     ins = {}
     cons = (out["energy"].get("consumption") or out["energy"].get("week_consumption") or WLTP_KWH_100)
     ins["consumption"] = cons
-    rpkm = cons * TARIFF_IDR / 100.0 / CHG_EFF_AVG      # cost/km incl charging loss (you pay delivered)
+    ac = (out.get("charging") or {}).get("ac_share") or 0.0   # how much of the charging is at the AC price
+    rpkm = cons / 100.0 * (ac * TARIFF["ac"] / CHG_EFF_AC     # cost/km incl charging loss (you pay delivered)
+                           + (1 - ac) * TARIFF["dc"] / CHG_EFF_AVG)
     ins["rp_per_km"] = _m(rpkm)
     hist = out.get("history") or []
     avg_daily = (sum(h["km"] for h in hist) / len(hist)) if hist else 0.0
@@ -1272,9 +1311,10 @@ def demo_month(y, m, ndays):
         ck = round(rnd.uniform(24, 46), 1) if chg else 0
         days.append({"d": d, "km": km, "kwh": kwh, "eff": eff, "kwh_hu": round(kwh + rg, 1),
                      "eff_hu": round((kwh + rg) / km * 100, 1) if eff else None, "regen": rg,
-                     "chg_kwh": ck, "chg_cost": round(ck / 0.92 * TARIFF_IDR) if chg else 0,
+                     "chg_kwh": ck, "chg_cost": round(ck / 0.92 * TARIFF["dc"]) if chg else 0,
                      "trips": [{"from": "07:40", "to": "08:25", "km": km, "min": 45}] if km else [],
-                     "charges": [{"at": "19:10", "kwh": ck, "cost": round(ck / 0.92 * TARIFF_IDR),
+                     "charges": [{"at": "19:10", "kwh": ck, "cost": round(ck / 0.92 * TARIFF["dc"]),
+                                  "mode": "dc", "rate": TARIFF["dc"], "kwh_billed": round(ck / 0.92, 1),
                                   "soc0": 34, "soc1": 88, "min": 38, "avg_kw": 48.5}] if chg else []})
     ok = [x for x in days if x["eff"] is not None]
     ok_km = sum(x["km"] for x in ok)
@@ -1318,6 +1358,8 @@ def demo_summary():
         {"dt": cd(4 * 86400), "kwh": 49.4, "kwh_billed": 57.8, "dur_min": 58, "avg_kw": 51.1, "soc0": 16, "soc1": 100, "cost": 146800},
         {"dt": cd(6 * 86400), "kwh": 18.9, "kwh_billed": 20.7, "dur_min": 22, "avg_kw": 51.5, "soc0": 56, "soc1": 88, "cost": 52600},
     ]
+    for x in chist:
+        x.update(mode="dc", rate=TARIFF["dc"])
     trips = [
         {"start_dt": hm(5 * 3600),  "km": 52, "min": 71, "avg_kmh": 44, "kwh": 6.7, "kwh100": 12.9},
         {"start_dt": hm(29 * 3600), "km": 27, "min": 41, "avg_kmh": 39, "kwh": 3.8, "kwh100": 14.0},
@@ -1336,7 +1378,7 @@ def demo_summary():
         "battery_kwh": cap, "battery_kwh_source": "known", "wltp_kwh_100": 14.8,
         "chemistry_known": True, "powertrain": "bev", "fuel": None,
             "currency": {"symbol": CUR_SYMBOL, "locale": CUR_LOCALE, "code": CUR_CODE},
-            "tyre_unit": TYRE_UNIT, "tariff": TARIFF_IDR, "car_image": _car_image(),
+            "tyre_unit": TYRE_UNIT, "tariff": TARIFF["dc"], "tariff_ac": TARIFF["ac"], "car_image": _car_image(),
         "specs": model_specs("Jaecoo J5 EV"),   # demo car, not whatever creds.json says
         "energy": {"today_kwh": 6.7, "consumption": 12.9, "rating": "normal",
                    "week_consumption": 13.0, "source": "car"},
@@ -1484,7 +1526,7 @@ def _summary():
            "wltp_kwh_100": WLTP_KWH_100 if WLTP_KNOWN else None,
            "chemistry_known": CHEMISTRY_KNOWN, "powertrain": "bev", "fuel": None,
            "currency": {"symbol": CUR_SYMBOL, "locale": CUR_LOCALE, "code": CUR_CODE},
-           "tyre_unit": TYRE_UNIT, "tariff": TARIFF_IDR, "car_image": CAR_IMAGE,
+           "tyre_unit": TYRE_UNIT, "tariff": TARIFF["dc"], "tariff_ac": TARIFF["ac"], "car_image": CAR_IMAGE,
            "specs": model_specs(),
            "energy": {"today_kwh": 0.0, "consumption": None, "rating": None,
                       "week_consumption": None},
@@ -1706,17 +1748,17 @@ def month_history(month):
         trips_day.setdefault(k, []).append({x: o[x] for x in ("from", "to", "km", "min")})
     fr = [(ts, d2.get("battery"), d2.get("odometer")) for ts, dt2, d2 in data
           if d2.get("battery") is not None and d2.get("odometer") is not None]
-    sess = build_sessions(fr, t1)
+    sess = price_sessions(build_sessions(fr, t1), data)
     chg = {}                                            # day -> aggregated charging (in + metered cost)
     for s in sess:
         k = time.strftime("%Y-%m-%d", time.localtime(s["start"]))
         d = chg.setdefault(k, {"kwh": 0.0, "cost": 0, "n": 0, "list": []})
-        cost = s["kwh"] / chg_eff(s["soc1"]) * TARIFF_IDR
         d["kwh"] += s["kwh"]
-        d["cost"] += cost
+        d["cost"] += s["cost"]
         d["n"] += 1
         d["list"].append({"at": time.strftime("%H:%M", time.localtime(s["start"])),
-                          "kwh": round(s["kwh"], 1), "cost": round(cost),
+                          "kwh": round(s["kwh"], 1), "cost": _m(s["cost"]),
+                          "kwh_billed": round(s["billed"], 1), "mode": s["mode"], "rate": s["rate"],
                           "soc0": s["soc0"], "soc1": s["soc1"],
                           "min": round(s["dur_h"] * 60), "avg_kw": round(s["avg"], 1)})
     days = []
@@ -1733,7 +1775,7 @@ def month_history(month):
                      "eff": net_eff(u, r, km, eff), "kwh_hu": round(u, 1), "eff_hu": eff,
                      "regen": round(rk, 1),
                      "chg_kwh": round(c["kwh"], 1) if c else 0,
-                     "chg_cost": round(c["cost"]) if c else 0,
+                     "chg_cost": _m(c["cost"]) if c else 0,
                      "trips": trips_day.get(k, []),
                      "charges": c["list"] if c else []})
     # month efficiency only over days that pass the same gate, so one bad day cannot skew it
@@ -1743,7 +1785,7 @@ def month_history(month):
             "totals": {"km": sum(x["km"] for x in days),
                        "kwh": round(sum(x["kwh"] for x in days), 1),
                        "chg_kwh": round(sum(x["chg_kwh"] for x in days), 1),
-                       "chg_cost": round(sum(x["chg_cost"] for x in days)),
+                       "chg_cost": _m(sum(x["chg_cost"] for x in days)),
                        "days_driven": sum(1 for x in days if x["km"] > 0),
                        "trips": sum(len(x["trips"]) for x in days),
                        "charges": sum(len(x["charges"]) for x in days),
@@ -2049,7 +2091,7 @@ def trip_plan(frm, to, soc, cons, reserve=10.0, target=80.0, derate=1.0, a=None,
                       "station_lat": round(slat, 5) if slat is not None else None,
                       "station_lon": round(slon, 5) if slon is not None else None,
                       "charge_from": arrive_at, "charge_to": ch_to,
-                      "kwh": round(bill, 1), "cost": round(bill * TARIFF_IDR),
+                      "kwh": round(bill, 1), "cost": round(bill * TARIFF["dc"]),
                       "kw": skw or None, "conns": sconns, "avail": savail, "avail_updated": supd,
                       "min": max(5, round(into / eff_kw * 60))})
         cur = ch_to; pos = new_pos
@@ -2686,7 +2728,7 @@ class H(BaseHTTPRequestHandler):
                 # server never understood the field (see the app's car-photo capability probe).
                 if not isinstance(body, dict):
                     body = {}
-                fields = ("resync_km", "car_image")
+                fields = ("resync_km", "car_image", "tariff", "tariff_ac")
                 known = [k for k in fields if k in body]
                 if not known:
                     self._send(200, json.dumps({"ok": False,
@@ -2702,11 +2744,28 @@ class H(BaseHTTPRequestHandler):
                     self._send(200, json.dumps({"ok": False,
                                                 "error": "resync_km must be skip or count"}).encode(),
                                "application/json"); return
+                prices = {}
+                for k in ("tariff", "tariff_ac"):
+                    if k in body:
+                        v = body[k]
+                        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1e6:
+                            self._send(200, json.dumps({"ok": False,
+                                                        "error": k + " must be a price per kWh"}).encode(),
+                                       "application/json"); return
+                        prices[k] = _price(v)
+                if prices and DEMO:
+                    self._send(200, b'{"ok":false,"error":"prices are fixed in demo mode"}',
+                               "application/json"); return
                 cpath = os.path.join(_DATA, "creds.json")
                 try:
                     c = json.load(open(cpath))
                 except Exception:
                     c = {}
+                if prices:                             # save both, so changing one never moves the other
+                    now_p = tariffs(c)
+                    c.pop("tariff_idr", None)          # legacy key, would win over "tariff"
+                    c["tariff"] = prices.get("tariff", now_p["dc"])
+                    c["tariff_ac"] = prices.get("tariff_ac", now_p["ac"])
                 if "resync_km" in body:
                     c["resync_km"] = body["resync_km"]
                 if "car_image" in body:                # URL to your own picture; "" clears it and
@@ -2725,7 +2784,12 @@ class H(BaseHTTPRequestHandler):
                 json.dump(c, open(cpath, "w"), indent=2)
                 try: os.chmod(cpath, 0o600)
                 except Exception: pass
+                if prices:
+                    TARIFF.update(tariffs(c))
+                    with _stream_cv:
+                        _stream_state["body"] = None   # the cached summary still has the old costs
                 self._send(200, json.dumps({"ok": True, "resync_km": c.get("resync_km", "skip"),
+                                            "tariff": TARIFF["dc"], "tariff_ac": TARIFF["ac"],
                                             "car_image": c.get("car_image", ""),
                                             "ignored": ignored}).encode(),
                            "application/json")
