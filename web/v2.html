@@ -124,7 +124,7 @@
     justify-content:center;color:var(--mut);transition:transform var(--t-fast) var(--eo)}
   .rf:active{transform:scale(.85)}
   .rf svg{width:17px;height:17px}
-  .rf.spin svg{animation:spin .8s var(--eo)}
+  .rf.spin svg{animation:spin .85s linear infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
 
   /* the range numeral is the hero, dead centre, like the Seal 5 screen */
@@ -1223,7 +1223,12 @@ function renderHero(){
   $('hDot').className = 'dot' + ((S.moving || (S.charging && S.charging.active)) ? ' on' : '');   // green = car busy, not just reachable
   $('hState').textContent =
     S.moving ? 'Driving' : (S.charging && S.charging.active) ? 'Charging' : 'Powered off';
-  $('hWhen').textContent = '\u00b7  Updated ' + (ago(S.updated) || 'never');
+  if(S.stream_alive && S.last_change){
+    const lc = ago(S.last_change);
+    $('hWhen').textContent = '\u00b7  Live \u00b7 ' + (lc === 'just now' ? 'Just changed' : 'Changed ' + lc);
+  } else {
+    $('hWhen').textContent = '\u00b7  Updated ' + (ago(S.updated) || 'never');
+  }
   renderBars();
   // the cable is a charging state, so it lives with the rest of the hero state
   // The charging photo is a photograph of a Jaecoo J5, so it is only ever shown on a J5.
@@ -3246,11 +3251,24 @@ document.addEventListener('visibilitychange', () => {
 });
 
 $('hRefresh').onclick = async () => {
-  const b = $('hRefresh'); b.classList.add('spin');
+  const b = $('hRefresh');
+  if(b.classList.contains('spin')) return;
+  b.classList.add('spin');
   // api/refresh pokes the car and answers with the fresh summary, so no second load() round trip
-  try{ take(await api('api/refresh')); renderAll(true); }
-  catch(e){ await load(); }
-  b.classList.remove('spin');
+  try{
+    const res = await api('api/refresh');
+    take(res); renderAll(true);
+    if(res && res.refreshed === false){
+      toast(res.refresh_msg === 'busy' ? 'Refresh already in progress'
+        : 'Refresh failed' + (res.refresh_msg ? ' (' + res.refresh_msg + ')' : ''));
+    } else if(res && res.refresh_msg === 'unchanged'){
+      toast('Up to date \u00b7 no change from car');
+    } else {
+      toast('Updated from car');
+    }
+  }
+  catch(e){ await load(); toast('Could not reach server'); }
+  finally{ b.classList.remove('spin'); }
 };
 $('aEye').onclick = () => { vinShown = !vinShown; renderAcct(); };
 

@@ -21,18 +21,26 @@ API_VERSION = 1
 _poll_lock = threading.Lock()
 
 def live_poll():
-    """On-demand: poll the car's WebSocket right now and store the frame.
-    Returns (ok, msg). Single-flight via lock so rapid taps don't stack WS connections."""
+    """On-demand: poll the car right now (WS by default; HTTPS REST when transport=='rest').
+    Returns (ok, msg) where msg is 'ok' (changed), 'unchanged', 'car offline', or 'busy'.
+    Single-flight via lock so rapid taps don't stack connections."""
     if not _poll_lock.acquire(blocking=False):
         return False, "busy"
     try:
         import logger as L
+        prev_raw = _latest_raw()
         conn = db_connect()
         try:
-            st = L.poll_once(conn); conn.commit()
+            use_rest = str(_creds().get("transport") or "ws").lower() == "rest"
+            st = L.poll_rest(conn, dedupe=True) if use_rest else L.poll_once(conn)
+            conn.commit()
         finally:
             conn.close()
-        return (st is not None), ("ok" if st else "car offline")
+        _invalidate_summary()
+        if st is None:
+            return False, "car offline"
+        new_raw = _latest_raw()
+        return True, ("unchanged" if (prev_raw is not None and new_raw == prev_raw) else "ok")
     except Exception as e:
         return False, repr(e)
     finally:
@@ -1472,6 +1480,33 @@ def summary():
     return out
 
 
+def _logger_state(conn):
+    """Read 1-row logger heartbeat / last-change timestamps from logger_state (absent on old DBs)."""
+    out = {"stream_seen_ts": None, "last_change_ts": None}
+    try:
+        rows = conn.execute("SELECT k, v FROM logger_state").fetchall()
+        for k, v in rows:
+            if k == "stream_seen":
+                out["stream_seen_ts"] = int(v)
+            elif k == "last_change_ts":
+                out["last_change_ts"] = int(v)
+    except Exception:
+        pass
+    return out
+
+def _latest_change_ts(data, ls_change_ts=None):
+    if ls_change_ts:
+        return ls_change_ts
+    if not data:
+        return None
+    latest_ts, _latest_dt, latest_d = data[-1]
+    latest_raw = latest_d.get("raw")
+    for ts_i, _dt_i, d_i in reversed(data):
+        if d_i.get("raw") != latest_raw:
+            break
+        latest_ts = ts_i
+    return latest_ts
+
 def _summary():
     if DEMO:
         return demo_summary()
@@ -1504,6 +1539,7 @@ def _summary():
     try:
         # decoded authoritatively from the stored raw blob (offset fixes apply to all history)
         data = telemetry(conn)
+        lstate = _logger_state(conn)
     finally:
         conn.close()
     if not data:
@@ -1521,7 +1557,13 @@ def _summary():
                defrost_front=dec.get("defrost_front"), wheel_heat=dec.get("wheel_heat"),
                windshield_heat=dec.get("windshield_heat"), air_purifier=dec.get("air_purifier"))
     out["age_min"] = round((time.time() - ts) / 60, 1)
-    out["online"] = out["age_min"] is not None and out["age_min"] < 40
+    now_s = time.time()
+    seen_ts = lstate.get("stream_seen_ts")
+    chg_ts = _latest_change_ts(data, lstate.get("last_change_ts"))
+    out["stream_alive"] = bool(seen_ts and (now_s - seen_ts) < 120)
+    out["stream_seen"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(seen_ts)) if seen_ts else None
+    out["last_change"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(chg_ts)) if chg_ts else dt
+    out["online"] = out["stream_alive"] or (out["age_min"] is not None and out["age_min"] < 40)
     # Fuel side of a PHEV. Decided over the whole window, not the latest frame, so a car sitting at
     # an empty tank still counts as a PHEV. A BEV reports 0 for both bytes forever and stays "bev",
     # which keeps the fuel UI off every existing install.
@@ -2102,6 +2144,12 @@ def _stream_publish(raw):
 def _cache_hit(raw):
     st = _stream_state
     return st["body"] is not None and raw == st["raw"] and time.time() - st["built"] < STREAM_FRESH
+
+def _invalidate_summary():
+    """Force the next /api/summary or /api/stream read to rebuild after a refresh or config change."""
+    with _stream_cv:
+        _stream_state["body"] = None
+        _stream_state["built"] = 0.0
 
 def cached_summary():
     """Summary body, rebuilt only when the newest frame changed or the cache is STREAM_FRESH old.
