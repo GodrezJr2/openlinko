@@ -119,13 +119,50 @@ public class AmbTest {
         gd.check(Guard.BRI, false, false, 800);
         ok(!gd.check(Guard.BRI, true, false, 1600), "a read during our own write does not count");
 
+        // flowing effects: every colour gets its turn, always through the neighbour
+        for (String id : new String[]{"aurora", "rainbow"}) {
+            Effects.Effect fe = Effects.byId(id);
+            Effects.Ctx fc = new Effects.Ctx();
+            fe.start(fc);
+            java.util.Set<Integer> got = new java.util.HashSet<>();
+            boolean near = true;
+            long ms = 0, slow = 0;
+            int prev = fc.cur;
+            while (ms < 60_000) for (Amb.Step st : fe.next(fc).steps) {
+                near &= Amb.path(prev, st.vals[0]).size() == 1;
+                prev = st.vals[0];
+                got.add(prev);
+                ms += st.after;
+                slow = Math.max(slow, st.after);
+            }
+            ok(near && got.size() == 62, id + ": " + got.size() + "/62 colours in a minute, neighbours only, longest rest " + slow + " ms");
+        }
+
+        // drag: the lamp chases the finger through the neighbours and lets go when it has arrived
+        Effects.Ctx dc = new Effects.Ctx();
+        dc.cur = 3; dc.touch = dc.chase = true;
+        boolean one = true;
+        int moved = 0;
+        for (int i = 0; i < 40; i++) {
+            dc.base = Amb.ringAt(Math.min(20, i * 2));      // finger twice as fast as the lamp
+            int was = dc.cur;
+            Effects.Chunk ck = Effects.HOLD.next(dc);
+            one &= ck.steps.size() <= 1 && Amb.path(was, dc.cur).size() <= 1;
+            moved += ck.steps.size();
+        }
+        ok(one && moved == 20 && dc.cur == Amb.ringAt(20) && dc.chase, "drag: " + moved + " single steps, still listening");
+        dc.touch = false;
+        Effects.HOLD.next(dc);
+        ok(!dc.chase, "drag ends after the finger lifts");
+
         // hue helpers
         ok(Amb.nearestHue(0) == 3 || Amb.hue(Amb.nearestHue(0)) < 15 || Amb.hue(Amb.nearestHue(0)) > 345, "hue 0 -> a red (" + Amb.nearestHue(0) + ")");
         // beat: 120 BPM kicks at 20 frames/s, then silence
         Effects.Beat bt2 = new Effects.Beat();
         Effects.Ctx mc = new Effects.Ctx();
         mc.base = 19; mc.bri = 5;
-        boolean vals = true; int flashes = 0, writes = 0;
+        boolean vals = true, flow = true; int flashes = 0, writes = 0, mprev = -1;
+        java.util.Set<Integer> mcol = new java.util.HashSet<>();
         java.util.Random r = new java.util.Random(1);
         for (int f = 0; f < 200; f++) {                 // 10 s
             long tt = f * 50L;
@@ -133,12 +170,18 @@ public class AmbTest {
             for (Amb.Step st : bt2.feed(bass, bass * 3 + 500, 2500, tt, mc)) {
                 writes++;
                 if (st.prop == Amb.SET_BRI && st.vals[0] == 5) flashes++;
+                if (st.prop == Amb.SET_COLOR) {
+                    flow &= mprev < 0 || Amb.path(mprev, st.vals[0]).size() == 1;
+                    mprev = st.vals[0];
+                    mcol.add(mprev);
+                }
                 if (st.prop == Amb.SET_COLOR && (st.vals[0] < 1 || st.vals[0] > 62)) vals = false;
                 if (st.prop == Amb.SET_BRI && (st.vals[0] < 1 || st.vals[0] > 5)) vals = false;
             }
         }
         ok(bt2.beats >= 18 && bt2.beats <= 20 && Math.abs(bt2.bpm() - 120) <= 2, "120 BPM kicks -> " + bt2.beats + " beats, " + bt2.bpm() + " BPM");
         ok(vals && flashes == bt2.beats, "every beat flashes to 5, values valid (" + writes + " writes in 10 s)");
+        ok(flow && mcol.size() == 62, "music flows through " + mcol.size() + "/62 colours in 10 s, no jumps");
         int quietWrites = 0;
         for (int f = 200; f < 260; f++) quietWrites += bt2.feed(0, 0, 0, f * 50L, mc).size();
         ok(bt2.bri < 5 && bt2.beats <= 20 && quietWrites < 25, "silence: no beats, dims (" + quietWrites + " writes, bri " + bt2.bri + ")");

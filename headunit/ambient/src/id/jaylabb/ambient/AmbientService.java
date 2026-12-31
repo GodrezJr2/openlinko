@@ -135,9 +135,22 @@ public class AmbientService extends Service {
 
     /** Tap on a swatch: becomes the base colour, and whatever runs glides there. */
     void pickColor(int idx) {
+        Effects.Effect e = effect;           // an effect that never shows the base colour would hide the pick
+        if (e != null && e != Effects.MUSIC && !"breathe pingpong welcome".contains(e.id)) startEffect(null);
+        ctx.chase = false;
         setBase(idx);
         lightUp();
         replan();
+    }
+
+    /** Finger on the colour strip: the lamp follows it through the neighbours, like the stock slider. */
+    void dragColor(int idx, boolean down) {
+        boolean first = down && !ctx.touch;
+        if (first && effect != null) startEffect(null);
+        if (idx != ctx.base) setBase(idx);
+        ctx.touch = down;
+        if (down) ctx.chase = true;
+        if (first) { lightUp(); replan(); }
     }
 
     /** Same pick but one write, like the stock tap: for comparing in the car. */

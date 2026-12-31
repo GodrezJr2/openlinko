@@ -15,6 +15,7 @@ final class Effects {
         int cur = 19, base = 19, bri = 5;
         float tempo = 0.5f;
         volatile int stepMs = 90;           // average time per colour step in a normal fade
+        volatile boolean touch, chase;      // finger on the colour strip; lamp still catching up with it
         volatile Map<Integer, Integer> sensors;
         final Random rnd = new Random();
 
@@ -78,22 +79,24 @@ final class Effects {
     }
 
     static {
-        // Aurora: wanders slowly a few hues either side of the base colour. Subtle, never the same twice.
-        ALL.add(new Effect("aurora", "Aurora", "Pelan berkelana di sekitar warna dasar") {
-            int target;
-            @Override void start(Ctx c) { target = c.base; }
+        // Aurora: flows through every colour like a slow drag on the stock slider, with changing speed and direction.
+        ALL.add(new Effect("aurora", "Aurora", "Mengalir pelan lewat semua warna") {
+            int left, dir = 1;
+            double phase;
+            @Override void start(Ctx c) { left = 0; }
             @Override Chunk next(Ctx c) {
                 Chunk k = new Chunk();
-                int bp = Amb.pos(c.base);
-                if (bp < 0) bp = Amb.pos(19);
-                if (Amb.path(c.cur, Amb.ringAt(bp)).size() > 8) {      // far off (new base, car override): come home first
-                    target = Amb.ringAt(bp);
-                    return k.fade(c, target, c.stepMs);
+                int step = (int) lerp(260, 70, c.tempo);
+                if (Amb.pos(c.cur) < 0) return k.color(c, Amb.ringAt(Math.max(0, Amb.pos(c.base))), step);   // from white
+                for (int i = stepsFor(step); i > 0; i--) {
+                    if (left-- <= 0) {                      // long runs, so it does not hang around the same few colours
+                        left = 30 + c.rnd.nextInt(60);
+                        if (c.rnd.nextInt(4) == 0) dir = -dir;
+                    }
+                    phase += 0.12;
+                    int from = c.cur, to = Amb.ringAt(Amb.pos(from) + dir);
+                    k.color(c, to, Amb.pace(from, to, (int) (step * (1 + 0.3 * Math.sin(phase)))));
                 }
-                if (c.cur == target || Amb.path(target, Amb.ringAt(bp)).size() > 6)
-                    target = Amb.ringAt(bp + c.rnd.nextInt(13) - 6);
-                walk(k, c, target, 0, 1);
-                k.waitMs = (int) lerp(3200, 500, c.tempo);
                 return k;
             }
         });
@@ -122,7 +125,7 @@ final class Effects {
         ALL.add(new Effect("rainbow", "Pelangi", "Muter semua warna terus") {
             @Override Chunk next(Ctx c) {
                 Chunk k = new Chunk();
-                int step = (int) lerp(450, 50, c.tempo), p = Amb.pos(c.cur);
+                int step = (int) lerp(260, 45, c.tempo), p = Amb.pos(c.cur);
                 if (p < 0) p = 0;
                 for (int i = 1; i <= stepsFor(step); i++)
                     k.color(c, Amb.ringAt(p + i), Amb.pace(Amb.ringAt(p + i - 1), Amb.ringAt(p + i), step));
@@ -139,7 +142,7 @@ final class Effects {
                 int bp = Amb.pos(c.base) < 0 ? Amb.pos(19) : Amb.pos(c.base);
                 int target = out ? Amb.ringAt(bp + Amb.RING.length / 2) : Amb.ringAt(bp);
                 if (c.cur == target) { out = !out; k.waitMs = (int) lerp(2500, 600, c.tempo); }
-                else k.fade(c, target, (int) lerp(400, 60, c.tempo));
+                else k.fade(c, target, (int) lerp(240, 50, c.tempo));
                 return k;
             }
         });
@@ -147,13 +150,17 @@ final class Effects {
         // Candle: warm oranges with a restless flicker of hue and brightness.
         ALL.add(new Effect("candle", "Lilin", "Oranye hangat yang berkedip kayak api") {
             final int[] warm = {46, 45, 44, 43, 42, 41};
+            int at = 2;
             @Override Chunk next(Ctx c) {
                 Chunk k = new Chunk();
                 float t = c.tempo;
                 for (int i = 0; i < 5; i++) {
                     int after = (int) lerp(260, 70, t) + c.rnd.nextInt(120);
                     if (c.rnd.nextInt(3) == 0) k.bri(3 + c.rnd.nextInt(3), after);
-                    else k.color(c, warm[c.rnd.nextInt(warm.length)], after);
+                    else {                                  // to a neighbour, never across
+                        at = Math.max(0, Math.min(warm.length - 1, at + (c.rnd.nextBoolean() ? 1 : -1)));
+                        k.color(c, warm[at], after);
+                    }
                 }
                 return k;
             }
@@ -217,6 +224,12 @@ final class Effects {
     static final Effect HOLD = new Effect("hold", "Diam", "") {
         @Override Chunk next(Ctx c) {
             Chunk k = new Chunk();
+            if (c.chase) {                              // follow the finger one neighbour at a time
+                if (c.cur != c.base) walk(k, c, c.base, 55, 1);
+                else if (c.touch) k.waitMs = 20;
+                else { c.chase = false; k.waitMs = 20; }
+                return k;
+            }
             if (c.cur != c.base) k.fade(c, c.base, c.stepMs); else k.waitMs = 1000;
             return k;
         }
@@ -238,27 +251,31 @@ final class Effects {
 
     /**
      * Beat follower. Fed one spectrum frame at a time (about 20 per second): bass energy, total energy and the
-     * spectral centroid in Hz. A kick = bass jumps well above its own recent average. On a kick the lamp flashes
-     * to brightness 5 and jumps to the next colour; between kicks it sinks back. The colours come from the song:
-     * bass-heavy songs sit in pink, red and purple, bright ones in blue and teal, alternating either side each beat.
+     * spectral centroid in Hz. A kick = bass jumps well above its own recent average. The colour flows round the whole
+     * ring one neighbour at a time and never jumps; a kick flashes brightness 5 and gives the flow a push that dies
+     * out, so the colour surges with the beat. Bright songs flow faster than bass-heavy ones.
      */
     static final class Beat {
         float sens = 0.5f;                  // 0..1, higher = more beats
         float avg, cent = 2000;
-        long last = -100000, quietSince = -1;
-        int beats, flip, bri = -1, cur = -1;
+        long last = -100000, quietSince = -1, stepAt, frameAt = -1;
+        float acc;                          // part of a colour step still owed
+        int beats, bri = -1, cur = -1;
         final long[] times = new long[9];
         String status = "menunggu suara";
 
         List<Amb.Step> feed(float bass, float total, float centHz, long t, Ctx c) {
             List<Amb.Step> out = new ArrayList<>();
+            float dt = frameAt < 0 ? 0.05f : Math.max(0, Math.min(0.2f, (t - frameAt) / 1000f));
+            frameAt = t;
             boolean silent = total < 0.5f;
             int floor = Math.max(1, Math.min(3, c.bri));
             if (silent) {
                 if (quietSince < 0) quietSince = t;
                 if (t - quietSince > 1500) {                     // music stopped: dim, drift home
                     setBri(out, Math.max(1, floor - 1));
-                    if (cur != c.base && (t / 300) % 2 == 0) {
+                    if (cur != c.base && t - stepAt >= 120) {
+                        stepAt = t;
                         java.util.List<Integer> p = Amb.path(cur < 0 ? c.base : cur, c.base);
                         if (!p.isEmpty()) setColor(out, p.get(0), c);
                     }
@@ -276,16 +293,18 @@ final class Effects {
                 times[times.length - 1] = t;
                 last = t;
                 beats++;
-                float bright = Math.max(0, Math.min(1, (cent - 700) / 3300f));
-                float h = 335 - bright * 160;                     // 335 pink-red ... 175 teal
-                flip++;
-                h += (flip % 2 == 0 ? 28 : -28) + (flip % 8 == 0 ? 90 : 0);
-                setColor(out, Amb.nearestHue(h), c);
                 setBri(out, 5);
             } else if (t - last > 300) {
                 setBri(out, floor);
             } else if (t - last > 120) {
                 setBri(out, Math.max(floor, 4));
+            }
+            float bright = Math.max(0, Math.min(1, (cent - 700) / 3300f));
+            acc = Math.min(1.5f, acc + dt * (2.5f + 2.5f * bright + 11 * (float) Math.exp(-(t - last) / 220.0)));
+            if (acc >= 1) {
+                acc -= 1;
+                int p = Amb.pos(cur) >= 0 ? Amb.pos(cur) : Math.max(0, Amb.pos(c.base));
+                setColor(out, Amb.ringAt(p + 1), c);
             }
             int bpm = bpm();
             status = "ketukan " + beats + (bpm > 0 ? "  ·  ~" + bpm + " BPM" : "") + "  ·  nada " + Math.round(cent) + " Hz";

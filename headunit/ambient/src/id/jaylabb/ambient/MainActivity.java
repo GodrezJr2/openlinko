@@ -34,6 +34,7 @@ public class MainActivity extends Activity {
     private Button autoB, lockB;
     private TextView guardT;
     private View warnRow;
+    private HueStrip strip;
     private final List<View> swatches = new ArrayList<>();
     private final List<Button> effectBtns = new ArrayList<>();
     private final List<Button> briBtns = new ArrayList<>();
@@ -164,14 +165,16 @@ public class MainActivity extends Activity {
         au.addView(guardT);
 
         // ---- palette
-        LinearLayout pal = card(left, "Warna", "Tap = transisi mulus · tahan = langsung loncat (kayak bawaan)");
+        LinearLayout pal = card(left, "Warna", "Tarik pelan: lampu ikut jari lewat semua warna");
+        strip = new HueStrip(this, (idx, down) -> { if (svc() != null) svc().dragColor(idx, down); });
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64));
+        sp.topMargin = dp(12);
+        sp.bottomMargin = dp(12);
+        pal.addView(strip, sp);
+        pal.addView(text("Atau tap satu warna (tahan = langsung loncat)", 13, MUT, false));
         GridLayout g = new GridLayout(this);
         g.setColumnCount(16);
-        int[] order = new int[Amb.RING.length + 2];
-        System.arraycopy(Amb.RING, 0, order, 0, Amb.RING.length);
-        order[Amb.RING.length] = Amb.WHITE_SOFT;
-        order[Amb.RING.length + 1] = Amb.WHITE;
-        for (int idx : order) {
+        for (int idx : HueStrip.ORDER) {
             View sw = new View(this);
             sw.setTag(idx);
             sw.setBackground(round(0xFF000000 | Amb.rgb(idx), 0, 8));
@@ -205,7 +208,7 @@ public class MainActivity extends Activity {
         br.addView(row(bb));
 
         // ---- music
-        LinearLayout mu = card(left, "Musik", "Lampu ikut ketukan lagu yang diputar di headunit. Kedip di tiap kick, warna ikut karakter lagu.");
+        LinearLayout mu = card(left, "Musik", "Lampu ikut ketukan lagu yang diputar di headunit. Kedip di tiap kick, warna mengalir lewat semua warna.");
         musicT = text("", 13, ACC, false);
         mu.addView(musicT);
         mu.addView(row(button("Mulai musik", v -> { if (svc() != null) svc().startEffect("music"); refresh(); }),
@@ -217,7 +220,7 @@ public class MainActivity extends Activity {
         }));
 
         // ---- effects
-        LinearLayout ef = card(left, "Efek", "Jalan terus walau app ditutup. Warna dasar = warna yang kamu tap.");
+        LinearLayout ef = card(left, "Efek", "Jalan terus walau app ditutup. Warna dasar = warna yang kamu pilih di atas.");
         GridLayout eg = new GridLayout(this);
         eg.setColumnCount(2);
         for (Effects.Effect e : Effects.ALL) {
@@ -294,6 +297,7 @@ public class MainActivity extends Activity {
         guardT.setText((s != null && s.lockOn ? "Warna dibalikin kalau diganti mobil atau Settings bawaan"
                 : "Ikut warna dari Settings bawaan") + "  ·  override dibetulkan " + AmbientService.fixes + "x");
         int base = s == null ? -1 : s.base();
+        if (base > 0) strip.show(base);
         for (View v : swatches) {
             int idx = (Integer) v.getTag();
             v.setBackground(round(0xFF000000 | Amb.rgb(idx), idx == base ? Color.WHITE : 0, 8));
