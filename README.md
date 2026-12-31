@@ -321,6 +321,7 @@ generates correct ones for your user and paths, so you shouldn't need to.
 | `location_interval` | | seconds between fixes while driving, default `40` (a fresh fix almost every time). Min `30`: the car only uploads a new position about every 30 s, so a lower value is raised to `30` (reading faster just repeats the same fix and loads CarLinko's API) |
 | `location_parked_interval` | | seconds between fixes while parked, default `0` = none (one fix is still read when the car stops and at start-up). Min `300` when set (a lower value is raised to `300`) |
 | `location_keep_days` | | days of positions to keep, default `90`; `0` = forever |
+| `fuel_unit` / `tyre_unit` / `dist_unit` / `temp_unit` | | V2 display units: `kml\|l100\|mpg`, `psi\|bar\|kpa`, `km\|mi`, `c\|f` (defaults: `kml`, `psi`, `km`, `c`). Also toggleable in Account → Settings |
 | `dashboard_password` | | set it (login page → Advanced) to lock the dashboard behind a password — **do this if the URL is reachable from the internet** |
 
 > **Not in Indonesia? `setup.py` now asks.** It offers presets for Indonesia, South Africa, the UK

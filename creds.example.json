@@ -17,6 +17,9 @@
   "petrol_price": 16250,
   "petrol_kml": 12.0,
   "tyre_unit": "psi",
+  "fuel_unit": "kml",
+  "dist_unit": "km",
+  "temp_unit": "c",
   "tpms_scale": 1.373,
   "specs": {
     "_comment": "OPTIONAL brochure figures for YOUR model. Omit and the spec card is hidden rather than showing another car's numbers.",
