@@ -874,7 +874,10 @@ MOTION: one ease token, 140/220/320ms, transform and opacity only, prefers-reduc
         <span class="hs"><i class="dot" id="hDot"></i><span id="hState"><i class="sk sk-state"></i></span>
           <span id="hWhen"></span></span>
       </div>
-      <button class="rf" id="hRefresh" aria-label="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9.5a8 8 0 0113.3-2.7L20.5 9.5"/><path d="M20.5 4.5v5h-5"/><path d="M19.5 14.5a8 8 0 01-13.3 2.7L3.5 14.5"/><path d="M3.5 19.5v-5h5"/></svg></button>
+      <div style="display:flex;align-items:center;gap:2px">
+        <a class="rf" id="hMonitor" href="monitor" aria-label="Telemetry Monitor" title="Telemetry Monitor" hidden style="margin-right:0"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 12 6 12 9 4 15 20 18 12 22 12"/></svg></a>
+        <button class="rf" id="hRefresh" aria-label="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9.5a8 8 0 0113.3-2.7L20.5 9.5"/><path d="M20.5 4.5v5h-5"/><path d="M19.5 14.5a8 8 0 01-13.3 2.7L3.5 14.5"/><path d="M3.5 19.5v-5h5"/></svg></button>
+      </div>
     </div>
     <div class="hrange"><b class="num" id="hRange"><i class="sk sk-range"></i></b><u>km</u></div>
     <div class="bars" id="hBars"><i class="sk sk-bar"></i></div>
@@ -985,6 +988,9 @@ function applyTheme(t){
   $('themeColor').setAttribute('content', dark ? THEME_DARK : THEME_LIGHT);
 }
 function setTheme(t){ try{ localStorage.setItem('theme', t); }catch(e){} applyTheme(t); }
+function advMode(){ try{ return localStorage.getItem('adv_mode') === '1'; }catch(e){ return false; } }
+function setAdvMode(on){ try{ localStorage.setItem('adv_mode', on ? '1' : '0'); }catch(e){} syncAdvUI(); }
+function syncAdvUI(){ const b = $('hMonitor'); if(b) b.hidden = !advMode(); }
 applyTheme(readTheme());
 if(window.matchMedia) matchMedia('(prefers-color-scheme: dark)')
   .addEventListener('change', () => { if(readTheme() === 'auto') applyTheme('auto'); });
@@ -2667,16 +2673,25 @@ function renderAcct(){
         toast('OpenLinko · CarLinko, reverse-engineered')},
   ];
 
+  const adv = advMode();
+  const advLink = adv ? [{ic: 'chart', t: 'Telemetry monitor', s: 'Dashboards, cycles, events, monitors & 79B explorer', fn: () => location.href = 'monitor'}] : [];
+  const allLinks = advLink.concat(linkRows);
   $('acctRows').innerHTML =
     segRow('moon', 'Appearance', 'th', [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], th) +
+    segRow('chart', 'Advanced mode', 'adv', [['off', 'Off'], ['on', 'On']], adv ? 'on' : 'off') +
     segRow('car', 'Default view', 'ui', [['v1', 'Classic'], ['v2', 'V2']], ui) +
-    linkRows.map((r, i) =>
+    allLinks.map((r, i) =>
       '<button class="row" data-r="' + i + '"><span class="ri">' + icon(r.ic) + '</span>' +
       '<span class="rl">' + r.t + (r.s ? '<small>' + r.s + '</small>' : '') + '</span>' + CHEV + '</button>').join('');
 
-  linkRows.forEach((r, i) => $('acctRows').querySelector('[data-r="' + i + '"]').onclick = r.fn);
+  allLinks.forEach((r, i) => $('acctRows').querySelector('[data-r="' + i + '"]').onclick = r.fn);
   $('acctRows').querySelectorAll('[data-th]').forEach(b => b.onclick = () => {
     setTheme(b.dataset.th); renderAcct();
+  });
+  $('acctRows').querySelectorAll('[data-adv]').forEach(b => b.onclick = () => {
+    const on = b.dataset.adv === 'on';
+    setAdvMode(on); renderAcct();
+    toast(on ? 'Advanced mode on · tap waveform icon for Monitor' : 'Advanced mode off');
   });
   $('acctRows').querySelectorAll('[data-ui]').forEach(b => b.onclick = () => {
     document.cookie = 'ui=' + b.dataset.ui + ';path=/;max-age=31536000';
@@ -3205,6 +3220,7 @@ function renderGuard(){                // auto-login backed off or stopped: say 
   el.hidden = false;
 }
 function renderAll(forceAc){
+  syncAdvUI();
   const acct = S && S._acctDone;
   renderGuard();
   renderHero(); renderQA(); renderCharging(); renderCards();

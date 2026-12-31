@@ -1,0 +1,940 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0e14">
+<title>OpenLinko · Telemetry Monitor</title>
+<style>
+  :root{
+    --bg:#0b0e14; --bg2:#101520; --card:#131926; --card2:#192131; --bd:#232e42; --bd2:#2e3d57;
+    --ink:#e6edf7; --mut:#8b9bb4; --fnt:#5a6b86;
+    --ok:#22c55e; --ok-bg:rgba(34,197,94,.12);
+    --warn:#f59e0b; --warn-bg:rgba(245,158,11,.13);
+    --bad:#f43f5e; --bad-bg:rgba(244,63,94,.14);
+    --cyan:#38bdf8; --purp:#a78bfa; --pink:#f472b6; --teal:#2dd4bf;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:var(--sans);
+    font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased}
+  a{color:inherit;text-decoration:none}
+  button,select,input{font:inherit;color:inherit}
+  .num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+
+  /* Sticky Top Observability Bar */
+  .topbar{position:sticky;top:0;z-index:40;background:rgba(11,14,20,.92);backdrop-filter:blur(10px);
+    border-bottom:1px solid var(--bd);padding:8px 14px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+  .brand{display:flex;align-items:center;gap:8px;margin-right:auto}
+  .backbtn{display:inline-flex;align-items:center;gap:5px;padding:5px 9px;border-radius:6px;
+    background:var(--card2);border:1px solid var(--bd);font-size:12px;color:var(--mut);cursor:pointer}
+  .backbtn:hover{border-color:var(--bd2);color:var(--ink)}
+  .title{font-weight:700;font-size:14px;letter-spacing:-.01em;display:flex;align-items:center;gap:7px}
+  .pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;
+    font-size:11px;font-weight:600;border:1px solid var(--bd);background:var(--card2);color:var(--mut)}
+  .pill.ok{color:var(--ok);background:var(--ok-bg);border-color:rgba(34,197,94,.3)}
+  .pill.warn{color:var(--warn);background:var(--warn-bg);border-color:rgba(245,158,11,.3)}
+  .pill.bad{color:var(--bad);background:var(--bad-bg);border-color:rgba(244,63,94,.3)}
+  .dot{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
+  .pill.ok .dot{box-shadow:0 0 8px var(--ok);animation:pulse 2s infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+
+  .ctrlbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  .seg{display:inline-flex;background:var(--card);border:1px solid var(--bd);border-radius:6px;overflow:hidden}
+  .seg button{background:none;border:0;padding:4px 8px;font-size:11.5px;color:var(--mut);cursor:pointer;
+    border-right:1px solid var(--bd);font-family:var(--mono)}
+  .seg button:last-child{border-right:0}
+  .seg button:hover{color:var(--ink);background:var(--card2)}
+  .seg button.on{background:#1f2d47;color:var(--cyan);font-weight:700}
+  .sel{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:4px 8px;
+    font-size:11.5px;color:var(--ink);max-width:230px;cursor:pointer}
+  .btn{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:4px 9px;
+    font-size:11.5px;color:var(--mut);cursor:pointer;display:inline-flex;align-items:center;gap:5px}
+  .btn:hover{border-color:var(--bd2);color:var(--ink)}
+  .btn.on{border-color:rgba(34,197,94,.45);color:var(--ok);background:var(--ok-bg)}
+
+  /* Tabs */
+  .tabs{display:flex;gap:2px;padding:0 14px;background:var(--bg2);border-bottom:1px solid var(--bd);
+    overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .tab{background:none;border:0;border-bottom:2px solid transparent;padding:9px 13px;font-size:12.5px;
+    font-weight:600;color:var(--mut);cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+  .tab:hover{color:var(--ink)}
+  .tab.on{color:var(--ink);border-bottom-color:var(--cyan)}
+  .badge{font-size:10.5px;padding:1px 6px;border-radius:999px;background:var(--card2);color:var(--mut);font-family:var(--mono)}
+  .badge.warn{background:var(--warn-bg);color:var(--warn)}
+  .badge.bad{background:var(--bad-bg);color:var(--bad)}
+
+  /* Main Container */
+  .wrap{max-width:1460px;margin:0 auto;padding:12px 14px 36px}
+  .view{display:none}
+  .view.on{display:block}
+
+  /* KPI Strip */
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:8px;margin-bottom:10px}
+  .kpi{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:10px 12px}
+  .kpi .kl{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em;display:flex;justify-content:space-between}
+  .kpi .kv{font-size:20px;font-weight:700;margin-top:3px;letter-spacing:-.02em}
+  .kpi .ks{font-size:11px;color:var(--fnt);margin-top:2px;font-family:var(--mono)}
+
+  /* Crosshair HUD Ribbon */
+  .hud{position:sticky;top:52px;z-index:30;background:rgba(19,25,38,.95);backdrop-filter:blur(8px);
+    border:1px solid var(--bd2);border-radius:8px;padding:7px 12px;margin-bottom:10px;
+    display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:11.5px;font-family:var(--mono)}
+  .hud b{color:var(--cyan)}
+  .hud span{color:var(--mut)}
+  .hud .hi{color:var(--ink);font-weight:600}
+
+  /* Chart Grid */
+  .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  @media(max-width:920px){.grid{grid-template-columns:1fr}}
+  .panel{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:10px 12px;overflow:hidden}
+  .panel.full{grid-column:1 / -1}
+  .phead{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap}
+  .ptit{font-size:12.5px;font-weight:700;color:var(--ink);display:flex;align-items:center;gap:7px}
+  .psub{font-size:11px;color:var(--mut);font-family:var(--mono)}
+  .leg{display:flex;flex-wrap:wrap;gap:10px;font-size:11px;color:var(--mut);margin-top:4px;font-family:var(--mono)}
+  .leg span{display:inline-flex;align-items:center;gap:4px}
+  .leg i{width:9px;height:3px;border-radius:2px;display:inline-block}
+  svg.chart{width:100%;height:175px;display:block;cursor:crosshair;touch-action:pan-y}
+
+  /* Speed Histogram */
+  .hist{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-top:8px}
+  @media(max-width:640px){.hist{grid-template-columns:repeat(2,1fr)}}
+  .hbar{background:var(--bg2);border:1px solid var(--bd);border-radius:6px;padding:7px 9px}
+  .hbar .hl{font-size:11px;color:var(--mut)}
+  .hbar .hv{font-size:15px;font-weight:700;font-family:var(--mono);margin:2px 0}
+  .hbar .htr{height:4px;background:var(--card2);border-radius:3px;overflow:hidden;margin-top:4px}
+  .hbar .htr i{display:block;height:100%;background:var(--cyan)}
+
+  /* Tables (Cycle Profiler + Events + Speed×Power) */
+  .tbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+  .search{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:5px 10px;
+    font-size:12px;min-width:200px;flex:1;max-width:340px}
+  .tblwrap{overflow-x:auto;border:1px solid var(--bd);border-radius:8px;background:var(--card)}
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th{text-align:left;padding:8px 10px;background:var(--bg2);color:var(--mut);font-size:11px;
+    text-transform:uppercase;letter-spacing:.04em;border-bottom:1px solid var(--bd);white-space:nowrap}
+  td{padding:7px 10px;border-bottom:1px solid rgba(35,46,66,.55);vertical-align:middle}
+  tr:last-child td{border-bottom:0}
+  tr.click{cursor:pointer}
+  tr.click:hover td{background:var(--card2)}
+  .tag{display:inline-block;padding:1px 6px;border-radius:4px;font-size:10.5px;font-weight:700;
+    font-family:var(--mono);letter-spacing:.02em}
+  .tag.charge{background:var(--warn-bg);color:var(--warn)}
+  .tag.ev,.tag.ok{background:var(--ok-bg);color:var(--ok)}
+  .tag.info{background:rgba(56,189,248,.13);color:var(--cyan)}
+  .tag.warn{background:var(--warn-bg);color:var(--warn)}
+  .tag.bad,.tag.alert{background:var(--bad-bg);color:var(--bad)}
+  .tag.nodata{background:var(--card2);color:var(--fnt)}
+
+  /* Monitors Grid */
+  .mgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;margin-bottom:12px}
+  .mcard{background:var(--card);border:1px solid var(--bd);border-left:3px solid var(--fnt);
+    border-radius:8px;padding:11px 13px}
+  .mcard.ok{border-left-color:var(--ok)}
+  .mcard.warn{border-left-color:var(--warn)}
+  .mcard.alert{border-left-color:var(--bad)}
+  .mcard .mh{display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .mcard .mn{font-weight:700;font-size:13px}
+  .mcard .mv{font-size:18px;font-weight:700;font-family:var(--mono);margin:5px 0 3px}
+  .mcard .md{font-size:11.5px;color:var(--mut)}
+  .mcard .mt{font-size:10.5px;color:var(--fnt);font-family:var(--mono);margin-top:4px}
+
+  /* 79-Byte Hex Matrix */
+  .bgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(56px,1fr));gap:5px;margin-top:8px}
+  .btile{background:var(--bg2);border:1px solid var(--bd);border-radius:6px;padding:5px 4px;text-align:center;
+    cursor:pointer;font-family:var(--mono);transition:border-color .12s,transform .12s}
+  .btile:hover{border-color:var(--cyan);transform:translateY(-1px)}
+  .btile.known{border-color:rgba(34,197,94,.32)}
+  .btile.chg{background:rgba(245,158,11,.12);border-color:rgba(245,158,11,.45)}
+  .btile.chg.known{background:rgba(34,197,94,.11);border-color:rgba(34,197,94,.45)}
+  .btile.diff{box-shadow:0 0 0 1.5px var(--cyan)}
+  .btile.sel{box-shadow:0 0 0 2px var(--ink);background:#1f2d47}
+  .btile .bi{font-size:9.5px;color:var(--fnt)}
+  .btile .bh{font-size:13px;font-weight:700;color:var(--ink)}
+  .btile .bd{font-size:9.5px;color:var(--mut)}
+  .empty{text-align:center;padding:30px 12px;color:var(--mut);font-family:var(--mono);font-size:12px}
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <a class="backbtn" href="./">&#8592; Dashboard</a>
+      <div class="title">
+        <span id="mVeh">Telemetry Monitor</span>
+        <span class="pill" id="mLivePill"><i class="dot"></i><span id="mLiveTxt">Connecting</span></span>
+      </div>
+    </div>
+    <div class="ctrlbar">
+      <div class="seg" id="rngSeg">
+        <button data-r="15m">15m</button>
+        <button data-r="1h">1h</button>
+        <button data-r="6h">6h</button>
+        <button data-r="24h" class="on">24h</button>
+        <button data-r="7d">7d</button>
+        <button data-r="30d">30d</button>
+      </div>
+      <select class="sel" id="tripSel" aria-label="Jump to recorded trip">
+        <option value="">Jump to trip…</option>
+      </select>
+      <div class="seg" id="bktSeg" title="Time bucket resolution">
+        <button data-b="auto" class="on">Auto</button>
+        <button data-b="raw">Raw</button>
+        <button data-b="1m">1m</button>
+        <button data-b="5m">5m</button>
+        <button data-b="1h">1h</button>
+      </div>
+      <button class="btn on" id="tailBtn" title="Toggle live SSE auto-refresh"><i class="dot"></i> Live</button>
+      <button class="btn" id="expCsv" title="Download CSV">CSV</button>
+      <button class="btn" id="expJson" title="Download JSON">JSON</button>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabBar">
+    <button class="tab on" data-t="dash">Dashboards</button>
+    <button class="tab" data-t="cycles">Hybrid Cycle Profiler <span class="badge" id="bCyc">—</span></button>
+    <button class="tab" data-t="events">Events Explorer <span class="badge" id="bEvt">—</span></button>
+    <button class="tab" data-t="monitors">Monitors &amp; SLA <span class="badge" id="bMon">—</span></button>
+    <button class="tab" data-t="bytes">79-Byte Explorer <span class="badge" id="bByt">79B</span></button>
+  </nav>
+
+  <main class="wrap">
+    <!-- VIEW 1: DASHBOARDS -->
+    <section class="view on" id="v-dash">
+      <div class="kpis" id="kpiStrip"></div>
+      <div class="hud" id="hudBar">Hover or drag across any chart to inspect synchronized telemetry at a specific timestamp.</div>
+      <div class="grid">
+        <div class="panel">
+          <div class="phead">
+            <div class="ptit">Hybrid Powertrain · HV SoC &amp; Engine Charge</div>
+            <div class="psub" id="subPwr">—</div>
+          </div>
+          <svg class="chart" id="c-pwr" viewBox="0 0 600 175"></svg>
+          <div class="leg">
+            <span><i style="background:var(--ok)"></i>HV SoC (%)</span>
+            <span><i style="background:var(--warn)"></i>Engine Charge (kW)</span>
+            <span><i style="background:rgba(56,189,248,.35)"></i>Ignition READY</span>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="phead">
+            <div class="ptit">Kinematics · Speed Profile</div>
+            <div class="psub" id="subSpd">—</div>
+          </div>
+          <svg class="chart" id="c-spd" viewBox="0 0 600 175"></svg>
+          <div class="leg">
+            <span><i style="background:var(--cyan)"></i>Speed</span>
+            <span><i style="background:var(--warn)"></i>Max in bucket</span>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="phead">
+            <div class="ptit">12V Electrical · Voltage &amp; DC-DC</div>
+            <div class="psub" id="subV12">—</div>
+          </div>
+          <svg class="chart" id="c-v12" viewBox="0 0 600 175"></svg>
+          <div class="leg">
+            <span><i style="background:var(--purp)"></i>12V Bus (V)</span>
+            <span><i style="background:var(--ok)"></i>&gt;12.5V Healthy / &gt;13.5V DC-DC</span>
+            <span><i style="background:var(--bad)"></i>&lt;12.0V Critical</span>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="phead">
+            <div class="ptit">Fuel &amp; ECU Range Burn</div>
+            <div class="psub" id="subFuel">—</div>
+          </div>
+          <svg class="chart" id="c-fuel" viewBox="0 0 600 175"></svg>
+          <div class="leg">
+            <span><i style="background:var(--teal)"></i>ECU Range</span>
+            <span><i style="background:var(--warn)"></i>Fuel Tank (%)</span>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="phead">
+            <div class="ptit">TPMS · 4-Wheel Pressure</div>
+            <div class="psub" id="subPsi">—</div>
+          </div>
+          <svg class="chart" id="c-psi" viewBox="0 0 600 175"></svg>
+          <div class="leg">
+            <span><i style="background:#38bdf8"></i>FL</span>
+            <span><i style="background:#22c55e"></i>FR</span>
+            <span><i style="background:#f59e0b"></i>RL</span>
+            <span><i style="background:#f472b6"></i>RR</span>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="phead">
+            <div class="ptit">TPMS · 4-Wheel Thermal Curve</div>
+            <div class="psub" id="subTmp">—</div>
+          </div>
+          <svg class="chart" id="c-tmp" viewBox="0 0 600 175"></svg>
+          <div class="leg">
+            <span><i style="background:#38bdf8"></i>FL</span>
+            <span><i style="background:#22c55e"></i>FR</span>
+            <span><i style="background:#f59e0b"></i>RL</span>
+            <span><i style="background:#f472b6"></i>RR</span>
+          </div>
+        </div>
+        <div class="panel full">
+          <div class="phead">
+            <div class="ptit">Speed Distribution (Ignition-ON Time)</div>
+            <div class="psub" id="subHist">—</div>
+          </div>
+          <div class="hist" id="spdHist"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: HYBRID CYCLE PROFILER -->
+    <section class="view" id="v-cycles">
+      <div class="kpis" id="cycKpis"></div>
+      <div class="panel" style="margin-bottom:10px">
+        <div class="phead"><div class="ptit">Speed Band vs Engine Charging Load</div><div class="psub">b[14:16] speed vs b[62:64] kW</div></div>
+        <div class="tblwrap" style="border:0"><table id="spPwrTbl"></table></div>
+      </div>
+      <div class="panel">
+        <div class="phead">
+          <div class="ptit">HV Charge &amp; EV Discharge Traces</div>
+          <div class="psub">Click any trace to zoom Dashboards into that window</div>
+        </div>
+        <div class="tblwrap" style="border:0"><table id="cycTbl"></table></div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: EVENTS EXPLORER -->
+    <section class="view" id="v-events">
+      <div class="tbar">
+        <div class="seg" id="evtCat">
+          <button data-c="ALL" class="on">All</button>
+          <button data-c="IGN">IGN</button>
+          <button data-c="HYB">HYB</button>
+          <button data-c="BODY">BODY</button>
+          <button data-c="LOCK">LOCK</button>
+          <button data-c="AC">AC</button>
+          <button data-c="FUEL">FUEL</button>
+          <button data-c="TPMS">TPMS</button>
+          <button data-c="SYS">SYS</button>
+        </div>
+        <input class="search" id="evtSearch" type="search" placeholder="Filter events (e.g. trunk, 12V, cycle)…">
+      </div>
+      <div class="tblwrap"><table id="evtTbl"></table></div>
+    </section>
+
+    <!-- VIEW 4: MONITORS & COLLECTOR SLA -->
+    <section class="view" id="v-monitors">
+      <div class="kpis" id="pipeKpis"></div>
+      <div class="mgrid" id="monGrid"></div>
+    </section>
+
+    <!-- VIEW 5: 79-BYTE FRAME & BYTE PLOTTER -->
+    <section class="view" id="v-bytes">
+      <div class="panel" style="margin-bottom:10px">
+        <div class="phead">
+          <div class="ptit" id="bytePlotTit">Select any byte below to plot its raw value over time</div>
+          <div class="ctrlbar">
+            <div class="seg" id="byteWidth">
+              <button data-w="1" class="on">uint8 (1B)</button>
+              <button data-w="2">uint16 BE (2B)</button>
+            </div>
+          </div>
+        </div>
+        <svg class="chart" id="c-byte" viewBox="0 0 600 175"></svg>
+        <div class="leg" id="bytePlotSub"></div>
+      </div>
+      <div class="panel">
+        <div class="phead">
+          <div class="ptit">79-Byte Live Telemetry Matrix</div>
+          <div class="psub" id="byteMeta">—</div>
+        </div>
+        <div class="leg" style="margin-bottom:6px">
+          <span><i style="background:var(--ok)"></i>Known &amp; changed</span>
+          <span><i style="background:var(--warn)"></i>Unknown &amp; changed in window</span>
+          <span><i style="background:var(--cyan)"></i>Changed on latest frame</span>
+        </div>
+        <div class="bgrid" id="byteGrid"></div>
+      </div>
+    </section>
+  </main>
+
+<script>
+const $ = id => document.getElementById(id);
+const ST = {
+  tab: 'dash', range: '24h', bucket: 'auto', trip: null, tail: true,
+  evtCat: 'ALL', evtQuery: '', selByte: 63, byteWidth: 1,
+  series: null, cycles: null, events: null, monitors: null, bytes: null,
+  units: {fuel: 'kml', tyre: 'psi', dist: 'km', temp: 'c'},
+  es: null, timer: null, seq: 0, hoverIdx: null,
+};
+
+async function api(p){
+  const r = await fetch(p);
+  if(r.status === 401){ location.href = './'; throw 0; }
+  return r.json();
+}
+function qs(extra){
+  const p = new URLSearchParams();
+  if(ST.trip){ p.set('from', ST.trip.from); p.set('to', ST.trip.to); }
+  else p.set('range', ST.range);
+  if(extra) for(const [k, v] of Object.entries(extra)) if(v != null) p.set(k, String(v));
+  return p.toString();
+}
+function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+// Unit converters respecting user's creds.json settings
+function uDist(km){ return km == null ? null : (ST.units.dist === 'mi' ? +(km * 0.621371).toFixed(1) : +Number(km).toFixed(1)); }
+function uDistU(){ return ST.units.dist === 'mi' ? 'mi' : 'km'; }
+function uSpdU(){ return ST.units.dist === 'mi' ? 'mph' : 'km/h'; }
+function uPsi(p){
+  if(p == null) return null;
+  if(ST.units.tyre === 'kpa') return Math.round(p * 6.89476);
+  if(ST.units.tyre === 'bar') return +(p * 0.0689476).toFixed(2);
+  return +Number(p).toFixed(1);
+}
+function uPsiU(){ return ST.units.tyre === 'kpa' ? 'kPa' : (ST.units.tyre === 'bar' ? 'bar' : 'psi'); }
+function uTmp(c){ return c == null ? null : (ST.units.temp === 'f' ? Math.round(c * 9 / 5 + 32) : Math.round(c)); }
+function uTmpU(){ return ST.units.temp === 'f' ? '°F' : '°C'; }
+
+function fmtDur(s){
+  if(s == null) return '—';
+  if(s < 60) return s + 's';
+  const m = Math.floor(s / 60), r = s % 60;
+  return r ? (m + 'm ' + r + 's') : (m + 'm');
+}
+
+// ---- Loaders ----
+async function refreshAll(){
+  const mine = ++ST.seq;
+  try{
+    const [ser, mon] = await Promise.all([
+      api('api/monitor/series?' + qs({bucket: ST.bucket})),
+      api('api/monitor/monitors'),
+    ]);
+    if(mine !== ST.seq) return;
+    ST.series = ser;
+    ST.monitors = mon;
+    if(ser.units) ST.units = ser.units;
+    renderHeader();
+    renderDash();
+    renderMonitors();
+    if(ST.tab === 'cycles') loadCycles();
+    else if(ST.tab === 'events') loadEvents();
+    else if(ST.tab === 'bytes') loadBytes();
+    else {
+      // lazily fetch badge counts
+      api('api/monitor/cycles?' + qs()).then(d => { ST.cycles = d; $('bCyc').textContent = (d.cycles || []).length; }).catch(() => {});
+      api('api/monitor/events?' + qs()).then(d => { ST.events = d; $('bEvt').textContent = d.count || 0; }).catch(() => {});
+    }
+  }catch(e){}
+}
+async function loadCycles(){
+  try{ ST.cycles = await api('api/monitor/cycles?' + qs()); renderCycles(); }catch(e){}
+}
+async function loadEvents(){
+  try{ ST.events = await api('api/monitor/events?' + qs({cat: ST.evtCat})); renderEvents(); }catch(e){}
+}
+async function loadBytes(){
+  try{
+    ST.bytes = await api('api/monitor/bytes?' + qs({byte: ST.selByte, width: ST.byteWidth}));
+    renderBytes();
+  }catch(e){}
+}
+
+function renderHeader(){
+  const s = ST.series || {}, k = s.kpis || {};
+  $('mVeh').textContent = (s.vehicle || 'OpenLinko') + ' · Monitor';
+  const pill = $('mLivePill'), txt = $('mLiveTxt');
+  if(k.stream_alive){
+    pill.className = 'pill ok';
+    txt.textContent = 'LIVE · ' + (k.heartbeat_age_s != null ? k.heartbeat_age_s + 's' : 'ok');
+  } else {
+    pill.className = 'pill warn';
+    txt.textContent = k.heartbeat_age_s != null ? ('STALE · ' + k.heartbeat_age_s + 's') : 'OFFLINE';
+  }
+  const sel = $('tripSel');
+  const cur = ST.trip ? (ST.trip.from + ':' + ST.trip.to) : '';
+  const opts = ['<option value="">Jump to trip…</option>'].concat(
+    (s.trips || []).map(t => '<option value="' + t.start_ts + ':' + t.end_ts + '">' + esc(t.label) + '</option>')
+  );
+  sel.innerHTML = opts.join('');
+  sel.value = cur;
+}
+
+// ---- Synchronized SVG Chart Engine ----
+const CHART_META = {}; // id -> {W,H,L,R,T,B,t0,t1,pts}
+
+function baseGrid(W, H, L, R, T, B, lo, hi, ticks, fmtY, pts){
+  const t0 = pts[0].ts, t1 = Math.max(t0 + 1, pts[pts.length - 1].ts);
+  const X = ts => L + ((ts - t0) / (t1 - t0)) * (W - L - R);
+  const Y = v => T + (1 - (Math.min(hi, Math.max(lo, v)) - lo) / Math.max(1e-6, hi - lo)) * (H - T - B);
+  let g = '';
+  ticks.forEach(v => {
+    const y = Y(v).toFixed(1);
+    g += '<line x1="' + L + '" y1="' + y + '" x2="' + (W - R) + '" y2="' + y + '" stroke="#222d42" stroke-width="1"/>' +
+      '<text x="' + (L - 6) + '" y="' + (+y + 3).toFixed(1) + '" text-anchor="end" font-size="9.5" fill="#6f82a0" font-family="monospace">' + fmtY(v) + '</text>';
+  });
+  // X-axis time labels (5 evenly spaced)
+  for(let i = 0; i < 5; i++){
+    const idx = Math.round(i * (pts.length - 1) / 4);
+    const p = pts[idx];
+    const x = X(p.ts);
+    const anc = i === 0 ? 'start' : (i === 4 ? 'end' : 'middle');
+    g += '<text x="' + x.toFixed(1) + '" y="' + (H - 5) + '" text-anchor="' + anc + '" font-size="9.5" fill="#6f82a0" font-family="monospace">' + esc(p.t) + '</text>';
+  }
+  return {g, X, Y, t0, t1};
+}
+
+function polyline(pts, X, Y, getV, color, width, dash){
+  let out = '', seg = [];
+  const flush = () => {
+    if(seg.length > 1)
+      out += '<polyline points="' + seg.join(' ') + '" fill="none" stroke="' + color + '" stroke-width="' + (width || 1.8) + '"' +
+        (dash ? ' stroke-dasharray="' + dash + '"' : '') + ' stroke-linejoin="round" stroke-linecap="round"/>';
+    else if(seg.length === 1){
+      const [cx, cy] = seg[0].split(',');
+      out += '<circle cx="' + cx + '" cy="' + cy + '" r="2.5" fill="' + color + '"/>';
+    }
+    seg = [];
+  };
+  pts.forEach(p => {
+    if(p.gap) flush();
+    const v = getV(p);
+    if(v == null){ flush(); return; }
+    seg.push(X(p.ts).toFixed(1) + ',' + Y(v).toFixed(1));
+  });
+  flush();
+  return out;
+}
+
+function attachCrosshair(svgId, pts, W, H, L, R, T, B){
+  const svg = $(svgId);
+  if(!svg || !pts.length) return;
+  const t0 = pts[0].ts, t1 = Math.max(t0 + 1, pts[pts.length - 1].ts);
+  CHART_META[svgId] = {W, H, L, R, T, B, t0, t1, pts};
+  svg.insertAdjacentHTML('beforeend',
+    '<line class="xh" x1="-10" x2="-10" y1="' + T + '" y2="' + (H - B) + '" stroke="#38bdf8" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>' +
+    '<circle class="xd" cx="-10" cy="-10" r="3.5" fill="#38bdf8" opacity="0"/>');
+  const pick = ev => {
+    const rect = svg.getBoundingClientRect();
+    const cx = (ev.touches ? ev.touches[0].clientX : ev.clientX) - rect.left;
+    const vx = (cx / rect.width) * W;
+    const frac = Math.max(0, Math.min(1, (vx - L) / (W - L - R)));
+    const targetTs = t0 + frac * (t1 - t0);
+    let best = 0, bestD = Infinity;
+    for(let i = 0; i < pts.length; i++){
+      const d = Math.abs(pts[i].ts - targetTs);
+      if(d < bestD){ bestD = d; best = i; }
+    }
+    syncCrosshair(best);
+  };
+  svg.onmousemove = pick;
+  svg.ontouchmove = pick;
+  svg.onmouseleave = () => clearCrosshair();
+}
+
+function syncCrosshair(idx){
+  const pts = (ST.series && ST.series.points) || [];
+  if(!pts[idx]) return;
+  ST.hoverIdx = idx;
+  const p = pts[idx];
+  for(const [id, m] of Object.entries(CHART_META)){
+    const svg = $(id); if(!svg) continue;
+    const ln = svg.querySelector('.xh'); if(!ln) continue;
+    const x = m.L + ((p.ts - m.t0) / Math.max(1, m.t1 - m.t0)) * (m.W - m.L - m.R);
+    ln.setAttribute('x1', x.toFixed(1));
+    ln.setAttribute('x2', x.toFixed(1));
+    ln.setAttribute('opacity', '0.85');
+  }
+  const psiTxt = p.psi ? p.psi.map(x => x != null ? uPsi(x) : '—').join('/') + ' ' + uPsiU() : '—';
+  const tmpTxt = p.temp ? p.temp.map(x => x != null ? uTmp(x) : '—').join('/') + uTmpU() : '—';
+  $('hudBar').innerHTML =
+    '<b>' + esc(p.t) + '</b>' +
+    '<span>HV <i class="hi">' + (p.soc != null ? p.soc + '%' : '—') + '</i></span>' +
+    '<span>Chg <i class="hi">' + (p.kw != null ? p.kw.toFixed(1) + ' kW' : '0.0 kW') + '</i></span>' +
+    '<span>Spd <i class="hi">' + (p.speed != null ? uDist(p.speed) + ' ' + uSpdU() : '—') + '</i></span>' +
+    '<span>12V <i class="hi">' + (p.v12 != null ? p.v12.toFixed(2) + 'V' : '—') + '</i></span>' +
+    '<span>Fuel <i class="hi">' + (p.fuel != null ? p.fuel + '%' : '—') + '</i> · Rng <i class="hi">' + (p.rng != null ? Math.round(uDist(p.rng)) + ' ' + uDistU() : '—') + '</i></span>' +
+    '<span>TPMS <i class="hi">' + psiTxt + '</i> · <i class="hi">' + tmpTxt + '</i></span>' +
+    (p.n > 1 ? '<span>(' + p.n + ' frames)</span>' : '');
+}
+
+function clearCrosshair(){
+  ST.hoverIdx = null;
+  for(const id of Object.keys(CHART_META)){
+    const svg = $(id); if(!svg) continue;
+    const ln = svg.querySelector('.xh'); if(ln) ln.setAttribute('opacity', '0');
+  }
+}
+
+// ---- Render Dashboards View ----
+function renderDash(){
+  const s = ST.series; if(!s) return;
+  const k = s.kpis || {}, pts = s.points || [];
+  const monCounts = (ST.monitors && ST.monitors.counts) || {};
+  $('kpiStrip').innerHTML = [
+    ['State', k.state || '—', (k.ready && k.power_kw > 0 ? k.power_kw.toFixed(1) + ' kW · ' : '') + (k.samples_raw || 0) + ' frames (' + s.bucket + ')'],
+    ['EV Drive Ratio', k.ev_pct != null ? (k.ev_pct + '%') : '—', k.ev_pct != null ? (k.ev_min + 'm EV · ' + k.ice_min + 'm Engine') : 'No ignition-ON frames'],
+    ['Engine Charge', k.ice_avg_kw != null ? (k.ice_avg_kw.toFixed(1) + ' kW') : '—', k.ice_max_kw != null ? ('Peak ' + k.ice_max_kw.toFixed(1) + ' kW') : 'Idle / no charge'],
+    ['HV SoC Band', k.hv_min != null ? (k.hv_min + '–' + k.hv_max + '%') : '—', 'Now ' + (k.soc_now != null ? k.soc_now + '%' : '—') + ' · ~' + (k.hv_used_kwh || 0).toFixed(2) + ' kWh'],
+    ['12V Bus', k.v12_now != null ? (k.v12_now.toFixed(2) + ' V') : '—',
+      'Min ' + (k.v12_min != null ? k.v12_min.toFixed(2) + 'V' : '—') + (k.v12_slope_mv_hr != null ? (' · ' + (k.v12_slope_mv_hr >= 0 ? '+' : '') + k.v12_slope_mv_hr + ' mV/h') : '')],
+    ['Tyre Spread', k.tpms_psi_spread != null ? ('Δ ' + uPsi(k.tpms_psi_spread) + ' ' + uPsiU()) : '—',
+      k.tpms_temp_spread != null ? ('Thermal Δ ' + Math.round(ST.units.temp === 'f' ? k.tpms_temp_spread * 9 / 5 : k.tpms_temp_spread) + uTmpU()) : 'No TPMS'],
+    ['Window Distance', k.win_km ? (uDist(k.win_km) + ' ' + uDistU()) : '0 ' + uDistU(),
+      k.range_burn_ratio ? ('Range burn ' + k.range_burn_ratio + '× (' + k.win_rng_drop + ' km)') : ('Range ' + (k.range_now != null ? Math.round(uDist(k.range_now)) + ' ' + uDistU() : '—'))],
+    ['Monitors', (monCounts.alert || 0) ? ((monCounts.alert) + ' ALERT') : ((monCounts.warn || 0) ? (monCounts.warn + ' WARN') : ((monCounts.ok || 0) + ' OK')),
+      (k.glitches_filtered || 0) + ' wake glitches filtered'],
+  ].map(c => '<div class="kpi"><div class="kl">' + c[0] + '</div><div class="kv num">' + esc(c[1]) + '</div><div class="ks">' + esc(c[2]) + '</div></div>').join('');
+
+  Object.keys(CHART_META).forEach(k0 => delete CHART_META[k0]);
+  const emptySvg = (id, msg) => {
+    $(id).innerHTML = '<text x="300" y="92" text-anchor="middle" font-size="12" fill="#6f82a0" font-family="monospace">' + esc(msg) + '</text>';
+  };
+  if(pts.length < 2){
+    ['c-pwr','c-spd','c-v12','c-fuel','c-psi','c-tmp'].forEach(id => emptySvg(id, 'Not enough samples in this time window'));
+    $('spdHist').innerHTML = '<div class="empty" style="grid-column:1/-1">No driving frames in selected range</div>';
+    return;
+  }
+
+  const W = 600, H = 175, L = 42, R = 14, T = 12, B = 22;
+
+  // 1. Powertrain: HV SoC + Engine Charge kW + Ignition READY band
+  (() => {
+    const socs = pts.flatMap(p => p.soc_min != null ? [p.soc_min, p.soc_max] : (p.soc != null ? [p.soc] : []));
+    const lo = Math.max(0, Math.floor((Math.min(...socs) - 6) / 5) * 5);
+    const hi = Math.min(100, Math.ceil((Math.max(...socs) + 6) / 5) * 5);
+    const bg = baseGrid(W, H, L, R, T, B, lo, hi, [lo, Math.round((lo + hi) / 2), hi], v => v + '%', pts);
+    let g = bg.g;
+    // Ignition READY shading
+    let onStart = null;
+    pts.forEach((p, i) => {
+      const isOn = p.hv_state === 2;
+      if(isOn && onStart == null) onStart = p.ts;
+      if((!isOn || p.gap || i === pts.length - 1) && onStart != null){
+        const endTs = isOn ? p.ts : pts[i - 1].ts;
+        const x0 = bg.X(onStart), x1 = Math.max(x0 + 2, bg.X(endTs));
+        g += '<rect x="' + x0.toFixed(1) + '" y="' + T + '" width="' + (x1 - x0).toFixed(1) + '" height="' + (H - T - B) + '" fill="#38bdf8" opacity=".07"/>';
+        onStart = isOn && p.gap ? p.ts : null;
+      }
+    });
+    // Engine charge kW bars
+    const maxKw = Math.max(10, ...pts.map(p => p.kw || 0));
+    const plotH = H - T - B;
+    pts.forEach((p, i) => {
+      if(!(p.kw > 0)) return;
+      const x = bg.X(p.ts);
+      const px = (i > 0 && !p.gap) ? bg.X(pts[i - 1].ts) : x - 3;
+      const bw = Math.max(2.5, Math.min(14, Math.abs(x - px) * 0.72));
+      const bh = (p.kw / maxKw) * (plotH * 0.48);
+      g += '<rect x="' + (x - bw / 2).toFixed(1) + '" y="' + (H - B - bh).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="1" fill="#f59e0b" opacity=".48"/>';
+    });
+    // Min-max SoC bars if bucketed
+    pts.forEach(p => {
+      if(p.soc_min != null && p.soc_max != null && p.soc_max > p.soc_min){
+        const x = bg.X(p.ts).toFixed(1);
+        g += '<line x1="' + x + '" y1="' + bg.Y(p.soc_max).toFixed(1) + '" x2="' + x + '" y2="' + bg.Y(p.soc_min).toFixed(1) + '" stroke="#22c55e" stroke-width="3.5" opacity=".28"/>';
+      }
+    });
+    g += polyline(pts, bg.X, bg.Y, p => p.soc, '#22c55e', 2);
+    $('c-pwr').innerHTML = g;
+    $('subPwr').textContent = (k.hv_min != null ? k.hv_min + '–' + k.hv_max + '% SoC' : '—') + (k.ice_max_kw ? (' · peak ' + k.ice_max_kw + ' kW') : '');
+    attachCrosshair('c-pwr', pts, W, H, L, R, T, B);
+  })();
+
+  // 2. Speed Profile
+  (() => {
+    const spds = pts.map(p => uDist(p.speed_max != null ? p.speed_max : (p.speed || 0)) || 0);
+    const hi = Math.max(20, Math.ceil((Math.max(...spds) + 4) / 10) * 10);
+    const bg = baseGrid(W, H, L, R, T, B, 0, hi, [0, Math.round(hi / 2), hi], v => v, pts);
+    let g = bg.g;
+    if(pts.some(p => p.speed_max != null))
+      g += polyline(pts, bg.X, bg.Y, p => uDist(p.speed_max), '#f59e0b', 1.2, '3 2');
+    g += polyline(pts, bg.X, bg.Y, p => uDist(p.speed), '#38bdf8', 2);
+    $('c-spd').innerHTML = g;
+    $('subSpd').textContent = 'Max ' + (k.max_kmh != null ? uDist(k.max_kmh) + ' ' + uSpdU() : '—') + ' · Move ' + k.moving_min + 'm / Idle ' + k.idle_min + 'm';
+    attachCrosshair('c-spd', pts, W, H, L, R, T, B);
+  })();
+
+  // 3. 12V Electrical
+  (() => {
+    const vs = pts.flatMap(p => p.v12_min != null ? [p.v12_min, p.v12_max] : (p.v12 != null ? [p.v12] : []));
+    const lo = Math.min(11.8, Math.floor((Math.min(...vs) - 0.1) * 10) / 10);
+    const hi = Math.max(14.5, Math.ceil((Math.max(...vs) + 0.1) * 10) / 10);
+    const bg = baseGrid(W, H, L, R, T, B, lo, hi, [12.0, 12.5, 13.5, 14.5], v => v.toFixed(1) + 'V', pts);
+    let g = bg.g;
+    // Healthy / Critical zones
+    g += '<rect x="' + L + '" y="' + bg.Y(hi).toFixed(1) + '" width="' + (W - L - R) + '" height="' + Math.max(0, bg.Y(13.5) - bg.Y(hi)).toFixed(1) + '" fill="#22c55e" opacity=".06"/>';
+    g += '<rect x="' + L + '" y="' + bg.Y(12.0).toFixed(1) + '" width="' + (W - L - R) + '" height="' + Math.max(0, bg.Y(lo) - bg.Y(12.0)).toFixed(1) + '" fill="#f43f5e" opacity=".09"/>';
+    g += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + bg.Y(12.0).toFixed(1) + '" y2="' + bg.Y(12.0).toFixed(1) + '" stroke="#f43f5e" stroke-dasharray="3 3" stroke-width="1" opacity=".6"/>';
+    if(pts.some(p => p.v12_min != null))
+      g += polyline(pts, bg.X, bg.Y, p => p.v12_min, '#f43f5e', 1.1, '2 2');
+    g += polyline(pts, bg.X, bg.Y, p => p.v12, '#a78bfa', 2);
+    $('c-v12').innerHTML = g;
+    $('subV12').textContent = 'Now ' + (k.v12_now != null ? k.v12_now.toFixed(2) + 'V' : '—') + ' · Min ' + (k.v12_min != null ? k.v12_min.toFixed(2) + 'V' : '—');
+    attachCrosshair('c-v12', pts, W, H, L, R, T, B);
+  })();
+
+  // 4. Fuel & Range Burn
+  (() => {
+    const rngs = pts.map(p => uDist(p.rng)).filter(x => x != null);
+    if(!rngs.length){ emptySvg('c-fuel', 'No fuel/range data in window'); return; }
+    const rLo = Math.max(0, Math.floor((Math.min(...rngs) - 10) / 10) * 10);
+    const rHi = Math.ceil((Math.max(...rngs) + 10) / 10) * 10;
+    const bg = baseGrid(W, H, L, R, T, B, rLo, rHi, [rLo, Math.round((rLo + rHi) / 2), rHi], v => Math.round(v), pts);
+    let g = bg.g;
+    // Secondary Y for fuel % (mapped across plot height)
+    const fuels = pts.map(p => p.fuel).filter(x => x != null);
+    if(fuels.length){
+      const fLo = Math.max(0, Math.min(...fuels) - 4), fHi = Math.min(100, Math.max(...fuels) + 4);
+      const Yf = v => T + (1 - (v - fLo) / Math.max(1, fHi - fLo)) * (H - T - B);
+      g += polyline(pts, bg.X, Yf, p => p.fuel, '#f59e0b', 1.6, '4 2');
+    }
+    g += polyline(pts, bg.X, bg.Y, p => uDist(p.rng), '#2dd4bf', 2);
+    $('c-fuel').innerHTML = g;
+    $('subFuel').textContent = (k.fuel_now != null ? k.fuel_now + '% tank' : '—') + ' · ' + (k.range_now != null ? Math.round(uDist(k.range_now)) + ' ' + uDistU() : '—');
+    attachCrosshair('c-fuel', pts, W, H, L, R, T, B);
+  })();
+
+  // 5. TPMS 4-Wheel Pressure
+  (() => {
+    const allP = pts.flatMap(p => (p.psi || []).map(uPsi)).filter(x => x != null);
+    if(!allP.length){ emptySvg('c-psi', 'No TPMS pressure frames in window'); return; }
+    const pad = ST.units.tyre === 'bar' ? 0.2 : (ST.units.tyre === 'kpa' ? 15 : 2);
+    const lo = Math.max(0, Math.floor((Math.min(...allP) - pad) * 10) / 10);
+    const hi = Math.ceil((Math.max(...allP) + pad) * 10) / 10;
+    const bg = baseGrid(W, H, L, R, T, B, lo, hi, [lo, +((lo + hi) / 2).toFixed(1), hi], v => ST.units.tyre === 'bar' ? v.toFixed(1) : Math.round(v), pts);
+    let g = bg.g;
+    const cols = ['#38bdf8', '#22c55e', '#f59e0b', '#f472b6'];
+    for(let i = 0; i < 4; i++) g += polyline(pts, bg.X, bg.Y, p => p.psi ? uPsi(p.psi[i]) : null, cols[i], 1.8);
+    $('c-psi').innerHTML = g;
+    $('subPsi').textContent = k.tpms_psi ? k.tpms_psi.map(uPsi).join(' / ') + ' ' + uPsiU() : '—';
+    attachCrosshair('c-psi', pts, W, H, L, R, T, B);
+  })();
+
+  // 6. TPMS 4-Wheel Thermal
+  (() => {
+    const allT = pts.flatMap(p => (p.temp || []).map(uTmp)).filter(x => x != null);
+    if(!allT.length){ emptySvg('c-tmp', 'No TPMS temperature frames in window'); return; }
+    const lo = Math.floor((Math.min(...allT) - 3) / 2) * 2;
+    const hi = Math.ceil((Math.max(...allT) + 3) / 2) * 2;
+    const bg = baseGrid(W, H, L, R, T, B, lo, hi, [lo, Math.round((lo + hi) / 2), hi], v => v + uTmpU(), pts);
+    let g = bg.g;
+    const cols = ['#38bdf8', '#22c55e', '#f59e0b', '#f472b6'];
+    for(let i = 0; i < 4; i++) g += polyline(pts, bg.X, bg.Y, p => p.temp ? uTmp(p.temp[i]) : null, cols[i], 1.8);
+    $('c-tmp').innerHTML = g;
+    $('subTmp').textContent = k.tpms_temp ? k.tpms_temp.map(uTmp).join(' / ') + ' ' + uTmpU() : '—';
+    attachCrosshair('c-tmp', pts, W, H, L, R, T, B);
+  })();
+
+  // Speed Histogram
+  const sh = s.speed_hist || [];
+  $('subHist').textContent = 'Move ' + k.moving_min + ' min · Idle ' + k.idle_min + ' min';
+  $('spdHist').innerHTML = sh.map(b =>
+    '<div class="hbar"><div class="hl">' + esc(b.label) + '</div>' +
+    '<div class="hv">' + b.pct + '% <span style="font-size:11px;color:var(--mut);font-weight:400">' + b.min + 'm</span></div>' +
+    '<div class="htr"><i style="width:' + Math.min(100, b.pct) + '%"></i></div></div>'
+  ).join('');
+}
+
+// ---- Render Cycle Profiler ----
+function renderCycles(){
+  const d = ST.cycles; if(!d) return;
+  const sm = d.summary || {}, cycs = d.cycles || [];
+  $('bCyc').textContent = cycs.length;
+  $('cycKpis').innerHTML = [
+    ['Engine Charge Cycles', sm.charge_count || 0, 'Median ' + fmtDur(sm.median_charge_s)],
+    ['EV Discharge Runs', sm.ev_count || 0, 'Median ' + fmtDur(sm.median_ev_s)],
+    ['Stationary Charging', sm.stopped_charge_pct != null ? (sm.stopped_charge_pct + '%') : '—', 'Share of engine-charge frames at 0 ' + uSpdU()],
+  ].map(c => '<div class="kpi"><div class="kl">' + c[0] + '</div><div class="kv num">' + esc(c[1]) + '</div><div class="ks">' + esc(c[2]) + '</div></div>').join('');
+
+  $('spPwrTbl').innerHTML =
+    '<thead><tr><th>Speed Band</th><th>Frames</th><th>Charging Frames</th><th>Engine Charge %</th><th>Avg kW</th><th>Peak kW</th></tr></thead><tbody>' +
+    (d.speed_power || []).map(r =>
+      '<tr><td>' + esc(r.label) + '</td><td class="num">' + r.frames + '</td><td class="num">' + r.charge_frames + '</td>' +
+      '<td class="num">' + r.charge_pct + '%</td><td class="num">' + (r.avg_kw != null ? r.avg_kw.toFixed(1) + ' kW' : '—') + '</td>' +
+      '<td class="num">' + (r.max_kw != null ? r.max_kw.toFixed(1) + ' kW' : '—') + '</td></tr>'
+    ).join('') + '</tbody>';
+
+  if(!cycs.length){
+    $('cycTbl').innerHTML = '<tbody><tr><td class="empty">No ignition-ON hybrid cycles in this window</td></tr></tbody>';
+    return;
+  }
+  $('cycTbl').innerHTML =
+    '<thead><tr><th>#</th><th>Type</th><th>Time Window</th><th>Duration</th><th>HV SoC</th><th>Energy</th><th>Avg / Peak kW</th><th>Avg / Max ' + uSpdU() + '</th><th>A/C</th></tr></thead><tbody>' +
+    cycs.map(c =>
+      '<tr class="click" data-z0="' + (c.start_ts - 60) + '" data-z1="' + (c.end_ts + 60) + '">' +
+      '<td class="num">' + c.id + '</td>' +
+      '<td><span class="tag ' + c.kind + '">' + (c.kind === 'charge' ? 'CHARGE' : 'EV') + '</span></td>' +
+      '<td class="num">' + esc(c.day + ' ' + c.start_t + '–' + c.end_t) + '</td>' +
+      '<td class="num">' + fmtDur(c.dur_s) + '</td>' +
+      '<td class="num">' + c.soc0 + '% → ' + c.soc1 + '% (' + (c.dsoc >= 0 ? '+' : '') + c.dsoc + '%)</td>' +
+      '<td class="num">' + c.wh + ' Wh</td>' +
+      '<td class="num">' + (c.kind === 'charge' ? (c.avg_kw.toFixed(1) + ' / ' + c.max_kw.toFixed(1) + ' kW') : '0.0 kW') + '</td>' +
+      '<td class="num">' + uDist(c.avg_spd) + ' / ' + uDist(c.max_spd) + '</td>' +
+      '<td>' + (c.ac_on ? 'ON' : 'OFF') + '</td></tr>'
+    ).join('') + '</tbody>';
+  $('cycTbl').querySelectorAll('tr.click').forEach(tr => tr.onclick = () => zoomTo(Number(tr.dataset.z0), Number(tr.dataset.z1)));
+}
+
+// ---- Render Events Explorer ----
+function renderEvents(){
+  const d = ST.events; if(!d) return;
+  $('bEvt').textContent = d.count || 0;
+  const q = ST.evtQuery.trim().toLowerCase();
+  const list = (d.events || []).filter(e => !q || (e.title + ' ' + e.detail + ' ' + e.cat).toLowerCase().includes(q));
+  if(!list.length){
+    $('evtTbl').innerHTML = '<tbody><tr><td class="empty">No matching events in this time window</td></tr></tbody>';
+    return;
+  }
+  $('evtTbl').innerHTML =
+    '<thead><tr><th>Timestamp</th><th>Category</th><th>Event</th><th>Details</th></tr></thead><tbody>' +
+    list.map(e =>
+      '<tr class="click" data-z0="' + (e.ts - 180) + '" data-z1="' + (e.ts + 180) + '">' +
+      '<td class="num" style="white-space:nowrap">' + esc(e.t) + '</td>' +
+      '<td><span class="tag ' + esc(e.sev) + '">' + esc(e.cat) + '</span></td>' +
+      '<td style="font-weight:600">' + esc(e.title) + '</td>' +
+      '<td class="num" style="color:var(--mut)">' + esc(e.detail) + '</td></tr>'
+    ).join('') + '</tbody>';
+  $('evtTbl').querySelectorAll('tr.click').forEach(tr => tr.onclick = () => zoomTo(Number(tr.dataset.z0), Number(tr.dataset.z1)));
+}
+
+// ---- Render Monitors & SLA ----
+function renderMonitors(){
+  const d = ST.monitors; if(!d) return;
+  const c = d.counts || {}, p = d.pipeline || {};
+  const b = $('bMon');
+  if(c.alert){ b.className = 'badge bad'; b.textContent = c.alert + ' ALERT'; }
+  else if(c.warn){ b.className = 'badge warn'; b.textContent = c.warn + ' WARN'; }
+  else { b.className = 'badge'; b.textContent = (c.ok || 0) + ' OK'; }
+
+  $('pipeKpis').innerHTML = [
+    ['Stream SLA', p.stream_alive ? 'HEALTHY' : 'STALE', 'Heartbeat ' + (p.heartbeat_age_s != null ? p.heartbeat_age_s + 's ago' : 'none')],
+    ['SQLite DB', (p.db_kb || 0) + ' KB', (p.total_rows || 0) + ' total rows'],
+    ['24h Ingest', (p.rows_24h || 0) + ' rows', (p.driving_rows_24h || 0) + ' driving · ' + (p.parked_rows_24h || 0) + ' parked'],
+    ['Safety Guard', p.read_only ? 'READ-ONLY' : 'CONTROL', 'GPS ' + (p.location_enabled ? 'ON' : 'OFF') + ' · ' + (p.glitches_total || 0) + ' glitches filtered'],
+  ].map(x => '<div class="kpi"><div class="kl">' + x[0] + '</div><div class="kv num">' + esc(x[1]) + '</div><div class="ks">' + esc(x[2]) + '</div></div>').join('');
+
+  $('monGrid').innerHTML = (d.monitors || []).map(m =>
+    '<div class="mcard ' + esc(m.status) + '">' +
+      '<div class="mh"><span class="mn">' + esc(m.name) + '</span><span class="tag ' + esc(m.status) + '">' + esc(m.status.toUpperCase()) + '</span></div>' +
+      '<div class="mv">' + esc(m.value) + '</div>' +
+      '<div class="md">' + esc(m.detail) + '</div>' +
+      '<div class="mt">Rule: ' + esc(m.threshold) + '</div>' +
+    '</div>'
+  ).join('');
+}
+
+// ---- Render 79-Byte Explorer ----
+function renderBytes(){
+  const d = ST.bytes; if(!d) return;
+  const grid = d.bytes || [];
+  const chgCnt = grid.filter(b => b.changed_win).length;
+  $('bByt').textContent = chgCnt + '/' + (d.length || 79);
+  $('byteMeta').textContent = 'Latest frame ' + (d.latest_dt || '—') + ' · ' + (d.frames || 0) + ' frames · ' + chgCnt + ' bytes varied';
+
+  $('byteGrid').innerHTML = grid.map(b => {
+    const cls = ['btile', b.known ? 'known' : '', b.changed_win ? 'chg' : '', b.changed_last ? 'diff' : '', b.idx === ST.selByte ? 'sel' : ''].filter(Boolean).join(' ');
+    const tip = 'b[' + b.idx + '] ' + b.label + ' | now 0x' + b.hex + ' (' + b.dec + ') | prev 0x' + b.prev_hex + ' | range ' + b.min + '..' + b.max + ' (' + b.uniq + ' uniq)';
+    return '<div class="' + cls + '" data-bi="' + b.idx + '" title="' + esc(tip) + '">' +
+      '<div class="bi">b[' + b.idx + ']</div><div class="bh">' + b.hex + '</div><div class="bd">' + b.dec + '</div></div>';
+  }).join('');
+  $('byteGrid').querySelectorAll('.btile').forEach(el => el.onclick = () => {
+    ST.selByte = Number(el.dataset.bi);
+    loadBytes();
+  });
+
+  const sel = d.selected, ser = d.series || [];
+  if(!sel || ser.length < 2){
+    $('bytePlotTit').textContent = sel ? ('b[' + sel.idx + '] · ' + sel.label) : 'Select any byte below';
+    $('c-byte').innerHTML = '<text x="300" y="92" text-anchor="middle" font-size="12" fill="#6f82a0" font-family="monospace">Not enough frames to plot this byte</text>';
+    $('bytePlotSub').innerHTML = '';
+    return;
+  }
+  const rngLbl = sel.width === 2 ? ('b[' + sel.idx + ':' + (sel.idx + 2) + '] uint16 BE') : ('b[' + sel.idx + '] uint8');
+  $('bytePlotTit').textContent = rngLbl + ' · ' + sel.label;
+  const W = 600, H = 175, L = 48, R = 14, T = 12, B = 22;
+  const lo = sel.min, hi = Math.max(sel.min + 1, sel.max);
+  const bg = baseGrid(W, H, L, R, T, B, lo, hi, [lo, Math.round((lo + hi) / 2), hi], v => v, ser);
+  $('c-byte').innerHTML = bg.g + polyline(ser, bg.X, bg.Y, p => p.v, '#38bdf8', 2);
+  const last = ser[ser.length - 1];
+  $('bytePlotSub').innerHTML = '<span>Min: <b>' + sel.min + '</b></span><span>Max: <b>' + sel.max + '</b></span><span>Latest: <b>' + last.v + ' (0x' + last.hex + ')</b></span><span>Points: <b>' + ser.length + '</b></span>';
+}
+
+function zoomTo(z0, z1){
+  ST.trip = {from: z0, to: z1};
+  ST.bucket = 'raw';
+  $('bktSeg').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.b === 'raw'));
+  $('rngSeg').querySelectorAll('button').forEach(b => b.classList.remove('on'));
+  switchTab('dash');
+  refreshAll();
+}
+
+function switchTab(t){
+  ST.tab = t;
+  $('tabBar').querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + t));
+  if(t === 'cycles') loadCycles();
+  if(t === 'events') loadEvents();
+  if(t === 'bytes') loadBytes();
+}
+
+// ---- Wire Controls ----
+$('tabBar').querySelectorAll('.tab').forEach(b => b.onclick = () => switchTab(b.dataset.t));
+$('rngSeg').querySelectorAll('button').forEach(b => b.onclick = () => {
+  ST.trip = null;
+  ST.range = b.dataset.r;
+  $('rngSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+  refreshAll();
+});
+$('bktSeg').querySelectorAll('button').forEach(b => b.onclick = () => {
+  ST.bucket = b.dataset.b;
+  $('bktSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+  refreshAll();
+});
+$('tripSel').onchange = ev => {
+  const v = ev.target.value;
+  if(!v){ ST.trip = null; $('rngSeg').querySelector('[data-r="' + ST.range + '"]').classList.add('on'); }
+  else {
+    const [a, b] = v.split(':').map(Number);
+    ST.trip = {from: a, to: b};
+    $('rngSeg').querySelectorAll('button').forEach(x => x.classList.remove('on'));
+  }
+  refreshAll();
+};
+$('evtCat').querySelectorAll('button').forEach(b => b.onclick = () => {
+  ST.evtCat = b.dataset.c;
+  $('evtCat').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+  loadEvents();
+});
+$('evtSearch').oninput = ev => { ST.evtQuery = ev.target.value; renderEvents(); };
+$('byteWidth').querySelectorAll('button').forEach(b => b.onclick = () => {
+  ST.byteWidth = Number(b.dataset.w);
+  $('byteWidth').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+  loadBytes();
+});
+$('expCsv').onclick = () => { location.href = 'api/monitor/export?' + qs({format: 'csv'}); };
+$('expJson').onclick = () => { location.href = 'api/monitor/export?' + qs({format: 'json'}); };
+
+// Live SSE Tail (reuses existing /api/stream with zero extra CarLinko calls)
+function setTail(on){
+  ST.tail = on;
+  $('tailBtn').classList.toggle('on', on);
+  if(ST.es){ ST.es.close(); ST.es = null; }
+  if(ST.timer){ clearInterval(ST.timer); ST.timer = null; }
+  if(on && window.EventSource){
+    ST.es = new EventSource('api/stream');
+    let lastR = Date.now();
+    ST.es.onmessage = () => {
+      if(Date.now() - lastR > 4000){ lastR = Date.now(); refreshAll(); }
+    };
+    ST.timer = setInterval(() => { if(!document.hidden && ST.tail) refreshAll(); }, 30000);
+  }
+}
+$('tailBtn').onclick = () => setTail(!ST.tail);
+
+refreshAll();
+setTail(true);
+</script>
+</body>
+</html>
